@@ -517,8 +517,6 @@ export class PaimonChuo extends plugin {
         })
         if (hasOtherContent) return false
         e.operator_id = e.user_id
-        await this.send_randow_text_msg(e)
-        await common.sleep(1000)
         try {
             if (e.group?.pokeMember) {
                 await e.group.pokeMember(e.user_id)
@@ -529,6 +527,7 @@ export class PaimonChuo extends plugin {
         } catch (err) {
             logger.info(logger.magenta(`[派蒙戳一戳]艾特反戳失败，${err.message}`))
         }
+        await this.send_randow_text_msg(e)
         return true
     }
 
