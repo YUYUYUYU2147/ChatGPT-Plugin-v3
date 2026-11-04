@@ -518,12 +518,16 @@ export class PaimonChuo extends plugin {
         if (hasOtherContent) return false
         e.operator_id = e.user_id
         try {
+            let pokeRequest
             if (e.group?.pokeMember) {
-                await e.group.pokeMember(e.user_id)
+                pokeRequest = e.group.pokeMember(e.user_id)
             } else {
                 let member = Bot.pickMember(e.group_id, e.user_id)
-                await member.poke()
+                pokeRequest = member.poke()
             }
+            Promise.resolve(pokeRequest).catch(err => {
+                logger.info(logger.magenta(`[派蒙戳一戳]艾特反戳失败，${err.message}`))
+            })
         } catch (err) {
             logger.info(logger.magenta(`[派蒙戳一戳]艾特反戳失败，${err.message}`))
         }
