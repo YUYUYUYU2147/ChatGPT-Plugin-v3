@@ -499,7 +499,19 @@ export class PaimonChuo extends plugin {
         if (!(e.atBot || e.atme)) return false
         if (e.isPrivate) return false
         if (e.source) return false
-        if (e.msg || e.original_msg) return false
+        const message = Array.isArray(e.message) ? e.message : []
+        const hasOtherContent = message.some(segment => {
+            if (segment?.type === 'at') {
+                const target = String(segment.qq ?? segment.data?.qq ?? '')
+                return target !== String(e.self_id)
+            }
+            if (segment?.type === 'text') {
+                const text = String(segment.text ?? segment.data?.text ?? '').trim()
+                return Boolean(text)
+            }
+            return true
+        })
+        if (hasOtherContent || String(e.msg || e.original_msg || '').trim()) return false
         e.operator_id = e.user_id
         await this.send_randow_text_msg(e)
         await common.sleep(1000)
