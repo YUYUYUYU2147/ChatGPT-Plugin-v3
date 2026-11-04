@@ -496,22 +496,26 @@ export class PaimonChuo extends plugin {
 
     async atTrigger(e) {
         if (!Config.paimon_chuoyichuo_open) return false
-        if (!(e.atBot || e.atme)) return false
         if (e.isPrivate) return false
-        if (e.source) return false
         const message = Array.isArray(e.message) ? e.message : []
+        const botId = String(e.self_id ?? '')
+        const mentionsBot = e.atBot || e.atme || String(e.at ?? '') === botId || message.some(segment =>
+            segment?.type === 'at' && String(segment.qq ?? segment.data?.qq ?? '') === botId
+        )
+        if (!mentionsBot) return false
         const hasOtherContent = message.some(segment => {
             if (segment?.type === 'at') {
                 const target = String(segment.qq ?? segment.data?.qq ?? '')
-                return target !== String(e.self_id)
+                return target !== botId
             }
+            if (segment?.type === 'reply') return true
             if (segment?.type === 'text') {
                 const text = String(segment.text ?? segment.data?.text ?? '').trim()
                 return Boolean(text)
             }
             return true
         })
-        if (hasOtherContent || String(e.msg || e.original_msg || '').trim()) return false
+        if (hasOtherContent) return false
         e.operator_id = e.user_id
         await this.send_randow_text_msg(e)
         await common.sleep(1000)
