@@ -108,12 +108,16 @@ jobs:
           git checkout -B "$branch"
           git add package.json CHANGELOG.md
           git commit -m "chore(release): $TAG"
-          git push -u origin "$branch"
-          gh pr create \
-            --base main \
-            --head "$branch" \
-            --title "chore(release): $TAG" \
-            --body-file "$NOTES_FILE"
+          git push --force -u origin "$branch"
+          if gh pr view "$branch" --json number >/dev/null 2>&1; then
+            echo "PR 已存在，跳过创建"
+          else
+            gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "chore(release): $TAG" \
+              --body-file "$NOTES_FILE"
+          fi
 
       - name: Squash merge release PR
         if: steps.release.outputs.skip == 'false'
