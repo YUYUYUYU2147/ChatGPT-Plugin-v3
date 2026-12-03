@@ -139,5 +139,5 @@ jobs:
           git tag "$TAG"
           git push origin "$TAG"
           gh release create "$TAG" \
-            --title "$TAG ($(date -u +%Y-%m-%d))" \
+            --title "$TAG ($(TZ=Asia/Shanghai date +%Y-%m-%d))" \
             --notes-file "$NOTES_FILE"
