@@ -107,7 +107,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$branch"
           git add package.json CHANGELOG.md
-          git commit -m "chore(release): $TAG"
+          git commit -m "chore(release): $TAG" -m "$(cat "$NOTES_FILE")"
           git push --force -u origin "$branch"
           if gh pr view "$branch" --json number >/dev/null 2>&1; then
             echo "PR 已存在，跳过创建"
@@ -125,7 +125,9 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
-          gh pr merge "release/$TAG" --squash --delete-branch
+          gh pr merge "release/$TAG" --squash --delete-branch \
+            --subject "chore(release): $TAG" \
+            --body "$(cat "$NOTES_FILE")"
 
       - name: Tag and create GitHub Release
         if: steps.release.outputs.skip == 'false'
