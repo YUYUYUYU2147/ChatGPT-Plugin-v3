@@ -414,6 +414,11 @@ ChatGLM
 * https://huggingface.co/THUDM/chatglm-6b
 * https://github.com/THUDM/ChatGLM-6B
 
+Gemini 回复通道协议参考自 Meowssiah 预设
+* 作者 SoliUmbra，版本 Meowssiah 2.1.7；原预设唯一发布地址为 Discord「类脑 OΔYΣΣEIA」
+* 原作者声明：允许私下免费传播，前提是保留此署名；请勿用于违法用途
+* 本项目只移植了该预设的请求/响应协议结构，未附带其剧场提示词、宏菜单与酒馆前端脚本，正文规则仍由本地设定驱动
+
 ## 赞助
 
 如果觉得本项目好玩或者对你有帮助，愿意的话可以赞助我一口快乐水：

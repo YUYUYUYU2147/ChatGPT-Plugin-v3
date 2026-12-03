@@ -179,3 +179,49 @@ test('引用图在工具轮仍随用户轮发送：api 与 gemini 都只带一�
     delete event.img
   }
 })
+test('正式正文通知在准备完成后、真实 fetch 之前同步触发', async () => {
+  requests.length = 0
+  let prepared = false, notified = false
+  const target = Object.create(event)
+  Object.defineProperty(target, 'img', { get() {
+    assert.equal(notified, false, '引用媒体准备不等于正文 dispatch')
+    prepared = true
+    return []
+  } })
+  respond = () => {
+    assert.equal(notified, true, 'fetch 边界必须已经收到正文通知')
+    return responses.api('正式正文', false)
+  }
+  const result = await core.sendMessage('请回答', { messages: [] }, 'api', target, {
+    enableSmart: false,
+    onAnswerRequest() {
+      assert.equal(prepared, true)
+      assert.equal(requests.length, 0)
+      notified = true
+    }
+  })
+  assert.equal(result.text, '正式正文')
+  assert.equal(notified, true)
+  assert.equal(requests.length, 1)
+})
+
+test('正文通知抛明确取消时没有 fetch，也不启动普通重试或备用', async t => {
+  requests.length = 0
+  const providerSource = structuredClone(Config.getConfig())
+  providerSource.fallbackProviderId = 'dispatch-backup'
+  providerSource.modelProviders.api.push({ ...providerSource.modelProviders.api[0], id: 'dispatch-backup', name: '备用' })
+  const warnings = []
+  t.mock.method(logger, 'warn', value => warnings.push(value))
+  const cancellation = Object.assign(new Error('自主回复已取消'), {
+    name: 'AbortError', userCancelled: true, code: 'GROUP_REPLY_CANCELLED', noRetry: true
+  })
+  let notifications = 0
+  respond = () => responses.api('不应请求的回答', false)
+  await assert.rejects(core.sendMessage('请回答', { messages: [] }, 'api', event, {
+    providerSource, enableSmart: false, allowFallback: true,
+    onAnswerRequest() { notifications++; throw cancellation }
+  }), error => error === cancellation)
+  assert.equal(notifications, 1)
+  assert.equal(requests.length, 0)
+  assert.deepEqual(warnings, [])
+})

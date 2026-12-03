@@ -27,6 +27,7 @@ class MockRedis {
   }
 
   async get(k) { const v = this.data.get(k); return typeof v === 'string' ? v : null }
+  async mGet(keys) { return Promise.all(keys.map(key => this.get(key))) }
   async set(k, v, options = {}) {
     if (options?.NX && this.data.has(k)) return null
     this.data.set(k, String(v))
@@ -107,6 +108,15 @@ class MockRedis {
     for (const key of this.data.keys()) {
       if (re.test(key)) yield key
     }
+  }
+}
+
+// 仅保留期契约使用过期模拟，避免影响既有用例临时冻结 Date.now 的时钟假设。
+class ExpiringMockRedis extends MockRedis {
+  async get(k) {
+    const expiresAt = this.data.get(`__ttl:${k}`)
+    if (expiresAt !== undefined && Date.now() >= expiresAt) return null
+    return super.get(k)
   }
 }
 
@@ -2992,4 +3002,107 @@ test('提炼提示词：时间戳按北京时间渲染 [YYYY-MM-DD HH:mm]，无 
 
   const noTime = buildExtractionPrompt({ groupId: '100', windowLabel: 'x', rows: [{ messageId: 'm2', senderId: '1', text: 'hi' }] })
   assert.ok(!/\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]/.test(noTime), '无 time 时不得渲染时间标签')
+})
+
+
+test('原文存储：索引写入失败不留下正文且向调用方抛出原错误', async t => {
+  const redis = new MockRedis()
+  const store = new MemoryStore(redis)
+  const failure = new Error('Redis 原文时间索引写入失败')
+  t.mock.method(redis, 'zAdd', async () => { throw failure })
+
+  await assert.rejects(store.saveRawMessage({
+    groupId: '100', messageId: 'index-failed', senderId: '10001',
+    text: '这条消息未成功保存', time: 1780000000,
+  }), err => err === failure)
+  // 按已知消息 id 走公共读取接口，避免仅按索引查询而漏看孤立正文。
+  assert.deepEqual(await store.fetchRawRows('100', ['index-failed']), [])
+})
+
+test('原文存储：正文写入失败向调用方抛出原错误且不改变任务标记', async t => {
+  const redis = new MockRedis()
+  const store = new MemoryStore(redis)
+  await store.setTask('100', '2026-05-29', { status: 'completed', needsReextract: '' })
+  const failure = new Error('Redis 原文正文写入失败')
+  t.mock.method(redis, 'set', async () => { throw failure })
+
+  await assert.rejects(store.saveRawMessage({
+    groupId: '100', messageId: 'body-failed', senderId: '10001',
+    text: '这条消息未成功保存', time: 1780000000,
+  }), err => err === failure)
+  assert.deepEqual(await store.getRawMessages('100', 0, 1780000000), [])
+  assert.deepEqual(await store.getTask('100', '2026-05-29'), {
+    status: 'completed', needsReextract: '',
+  })
+})
+
+test('原文存储：悬空索引不阻断正常原文和时间范围读取', async () => {
+  const redis = new MockRedis()
+  const store = new MemoryStore(redis)
+  // 模拟正文写入失败或 TTL 到期后保留的索引，正文从未预置。
+  await redis.zAdd('CHATGPT:MEMORY:V2:rawIdx:100', { score: 1779999999, value: 'dangling' })
+  await store.saveRawMessage({
+    groupId: '100', messageId: 'healthy', senderId: '10001',
+    text: '正常保存的消息', time: 1780000000,
+  })
+  const expected = [{
+    groupId: '100', messageId: 'healthy', senderId: '10001', senderName: '',
+    role: '', text: '正常保存的消息', time: 1780000000, isCommand: false, contentHash: '',
+  }]
+
+  assert.deepEqual(await store.getRawMessages('100', 1779999999, 1780000000), expected)
+  assert.deepEqual(await store.fetchRawRows('100', ['dangling', 'healthy']), expected)
+  assert.deepEqual(await store.getRawTimeRange('100'), { minTime: 1780000000, maxTime: 1780000000 })
+  assert.deepEqual(await store.fetchRawRows('100', ['dangling']), [])
+})
+
+test('原文存储：成功保存保留结构化载荷、秒级索引、默认保留期和重提炼标记', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1780000000000 })
+  const redis = new ExpiringMockRedis()
+  const store = new MemoryStore(redis)
+  await store.setTask('100', '2026-05-29', { status: 'completed', needsReextract: '', attemptCount: 2 })
+
+  await store.saveRawMessage({
+    groupId: 100, messageId: 42, senderId: 10001, senderName: '阿玉', role: 'admin',
+    text: '保留原文 [链接:示例]', time: '1780000000', isCommand: false, contentHash: 'hash-42',
+    at: [10002, '10003'], atAll: true,
+    reply: { messageId: '41', userId: '10002' }, forward: { id: 'forward-1' },
+    cards: [{ type: 'json', source: '示例', title: '标题', url: 'https://example.com/' }],
+    poke: { operatorId: '10001', targetId: '10002' },
+  })
+  const expected = [{
+    groupId: '100', messageId: '42', senderId: '10001', senderName: '阿玉', role: 'admin',
+    text: '保留原文 [链接:示例]', time: 1780000000, isCommand: false, contentHash: 'hash-42',
+    at: ['10002', '10003'], atAll: true,
+    reply: { messageId: '41', userId: '10002' }, forward: { id: 'forward-1' },
+    cards: [{ type: 'json', source: '示例', title: '标题', url: 'https://example.com/' }],
+    poke: { operatorId: '10001', targetId: '10002' },
+  }]
+
+  assert.deepEqual(await store.getRawMessages('100', 1780000000, 1780000000), expected)
+  assert.deepEqual(await store.getRawMessages('100', 0, 1779999999), [])
+  assert.deepEqual(await store.getTask('100', '2026-05-29'), {
+    status: 'completed', needsReextract: '1', attemptCount: '2', updatedAt: '1780000000000',
+  })
+  // 默认 30 天：到期前仍能读，到期后保留的索引不会把正文重新读出来。
+  t.mock.timers.tick(2591999999)
+  assert.deepEqual(await store.getRawMessages('100', 1780000000, 1780000000), expected)
+  t.mock.timers.tick(1)
+  assert.deepEqual(await store.getRawMessages('100', 1780000000, 1780000000), [])
+})
+
+test('原文存储：显式零保留期仍支持永久读取且缺省结构字段不新增', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1780000000000 })
+  const redis = new ExpiringMockRedis()
+  const store = new MemoryStore(redis)
+  await store.saveRawMessage({
+    groupId: '100', messageId: 'permanent', senderId: '10001',
+    text: '永久保留的消息', time: 1780000000, at: [], cards: [],
+  }, 0)
+
+  t.mock.timers.tick(2678400000)
+  assert.deepEqual(await store.getRawMessages('100', 1780000000, 1780000000), [{
+    groupId: '100', messageId: 'permanent', senderId: '10001', senderName: '', role: '',
+    text: '永久保留的消息', time: 1780000000, isCommand: false, contentHash: '',
+  }])
 })

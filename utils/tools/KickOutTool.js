@@ -26,7 +26,8 @@ export class KickOutTool extends AbstractTool {
     let { qq, groupId, sender, isAdmin, isPunish } = opts
     qq = isNaN(qq) || !qq ? e.sender.user_id : parseInt(qq.trim())
     groupId = isNaN(groupId) || !groupId ? e.group_id : parseInt(groupId.trim())
-    if (!isAdmin && sender != qq) {
+    // 群管身份只在事件所属群生效；主人授权与既有自罚例外仍保留。
+    if (!e.isMaster && !(isAdmin && e.group_id == groupId) && sender != qq) {
       return 'the user is not admin, he cannot kickout other people. he should be punished'
     }
     console.log('kickout', groupId, qq)

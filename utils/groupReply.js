@@ -66,7 +66,6 @@ function describeValue(value) {
 class GroupReplyManager {
   constructor() {
     this.groups = new Map()
-    this.replyClaims = new WeakMap()
     this.sequence = 0
     // 缓存只服务短期判断；关闭群授权后即使没有新消息，也会释放记录。
     this.cleanupTimer = setInterval(() => this.prune(), 60000)
@@ -99,16 +98,11 @@ class GroupReplyManager {
     }
     const sourceId = e.message_id == null ? '' : String(e.message_id)
     const existing = sourceId && state.history.find(m => m.sourceId === sourceId)
-    if (existing) {
-      this.replyClaims.set(e, existing.claim)
-      return
-    }
+    if (existing) return
     const id = String(++this.sequence)
-    const claim = { owner: null }
-    this.replyClaims.set(e, claim)
     const self = String(e.user_id || e.sender?.user_id) === botId(e)
     state.lastActivity = Date.now()
-    state.history.push({ id, sourceId, claim, userId: String(e.user_id || e.sender?.user_id || ''), name: String(e.sender?.card || e.sender?.nickname || '').slice(0, 100), text, isBot: self })
+    state.history.push({ id, sourceId, userId: String(e.user_id || e.sender?.user_id || ''), name: String(e.sender?.card || e.sender?.nickname || '').slice(0, 100), text, isBot: self })
     state.history = state.history.slice(-settings().historyCount)
     const retained = new Set(state.history.map(m => m.id))
     for (const pendingId of state.pending.keys()) {
@@ -124,7 +118,6 @@ class GroupReplyManager {
       message: Array.isArray(e.message) ? e.message.map(s => ({ ...s })) : e.message,
       reply: e.reply.bind(e)
     })
-    this.replyClaims.set(event, claim)
     state.pending.set(id, event)
     this.schedule(key, state)
   }
@@ -159,11 +152,8 @@ class GroupReplyManager {
     state.timer.unref?.()
   }
 
-  // 直接呼叫优先接管；若自主回复已开始发送，晚到的直接入口必须跳过同一条消息。
+  // 直接呼叫只拦截尚未请求正文的旧批次，不独占回复，也不阻止已请求的自主结果发送。
   markHandled(e) {
-    const claim = this.replyClaims.get(e)
-    if (claim?.owner === 'automatic') return false
-    if (claim) claim.owner = 'direct'
     const state = this.groups.get(groupKey(e))
     if (!state) return true
     state.revision++
@@ -186,7 +176,9 @@ class GroupReplyManager {
     const history = state.history.slice(-config.historyCount)
     const candidates = new Map(history.filter(m => state.pending.has(m.id)).map(m => [m.id, state.pending.get(m.id)]))
     state.pending.clear()
-    const valid = () => authorized(state.context) && this.groups.get(key) === state && state.revision === revision
+    // 只有实际模型 dispatch 才锁定发送资格，入口/记忆/媒体准备仍可被直接呼叫接管。
+    let answerRequested = false
+    const valid = () => authorized(state.context) && this.groups.get(key) === state && (answerRequested || state.revision === revision)
     const quiet = async () => await redis.get('CHATGPT:SHUT_UP:ALL') || await redis.get(`CHATGPT:SHUT_UP:${state.context.group_id}`)
     let judging = false
     let decisionLogged = false
@@ -237,7 +229,7 @@ class GroupReplyManager {
         bot: { id: state.context.self_id, name: Config.tts_First_person },
         groupId: String(state.context.group_id),
         candidateLabels: [...labels.keys()],
-        history: history.map(({ sourceId, claim, id, ...message }) =>
+        history: history.map(({ sourceId, id, ...message }) =>
           labelOf.has(id) ? { ...message, candidate: labelOf.get(id) } : message)
       }))
       if (!valid()) {
@@ -277,13 +269,9 @@ class GroupReplyManager {
       const { chatgpt } = await import('../apps/chat.js')
       if (!valid()) return
       const event = copyEvent(target, {
-        // 群友新消息不取消本轮；关闭授权、闭嘴和直接呼叫接管仍在发送前检查。
+        // 正文已请求后不再因直接呼叫取消；授权、闭嘴仍在每次发送前检查。
         reply: async (...args) => {
           if (await quiet() || !valid()) return false
-          const claim = this.replyClaims.get(target)
-          if (claim?.owner === 'direct') return false
-          // 检查与占用之间不能 await，保证普通入口与自主发送只能有一方接管。
-          if (claim) claim.owner = 'automatic'
           const result = await target.reply(...args)
           if (result === false) return result
           const text = messageText({ message: Array.isArray(args[0]) ? args[0] : undefined, msg: typeof args[0] === 'string' ? args[0] : '[机器人回复]' })
@@ -294,7 +282,21 @@ class GroupReplyManager {
       })
       const chat = new chatgpt(event)
       chat.e = event
-      await chat.chatgpt_for_firstperson_call(event, { automatic: true })
+      await chat.chatgpt_for_firstperson_call(event, {
+        automatic: true,
+        // 同步检查落在模型 dispatch 前，覆盖聊天入口与记忆/媒体准备期间的接管。
+        onAnswerRequest: () => {
+          if (!valid()) {
+            const error = new Error('自主回复已取消，停止正文请求')
+            error.name = 'AbortError'
+            error.userCancelled = true
+            error.code = 'GROUP_REPLY_CANCELLED'
+            error.noRetry = true
+            throw error
+          }
+          answerRequested = true
+        }
+      })
     } catch (err) {
       if (judging && !decisionLogged) logDecision(`判断失败，不回复：${err.message}`)
       throw err

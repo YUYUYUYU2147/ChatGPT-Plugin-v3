@@ -1,8 +1,11 @@
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
+import { setTimeout as delay, setImmediate } from 'node:timers/promises'
 
 // 隔离媒体、持久化与模型边界，执行真实聊天入口和 abstractChat。
-mock.module('../../../lib/plugins/plugin.js', { defaultExport: class {} })
+mock.module('../../../lib/plugins/plugin.js', { defaultExport: class {
+  reply(...args) { return this.e.reply(...args) }
+} })
 mock.module('../../../lib/common/common.js', { defaultExport: {} })
 mock.module('../utils/tts/microsoft-azure.js', { defaultExport: {} })
 /** 语音开关与合成结果由用例按需改写；默认不启用语音，保持其它用例的既有路径 */
@@ -20,7 +23,7 @@ mock.module('../utils/common.js', { namedExports: {
 mock.module('../utils/conversation.js', { namedExports: { deleteConversation() {}, getConversations() {}, getLatestMessageIdByConversationId() {} } })
 mock.module('../utils/tts.js', { namedExports: { convertSpeaker() {}, speakers: [] } })
 mock.module('../utils/face.js', { namedExports: { convertFacesAndCQCode: text => Array.isArray(text) ? text : [text] } })
-mock.module('../model/conversation.js', { namedExports: { ConversationManager: class {}, originalValues: {} } })
+mock.module('../model/conversation.js', { namedExports: { ConversationManager: class {}, originalValues: [] } })
 mock.module('../utils/proxy.js', { namedExports: { getProxy() {} } })
 mock.module('../utils/chat.js', { namedExports: { generateSuggestedResponse() {} } })
 mock.module('../utils/postprocessors/BasicProcessor.js', { namedExports: { collectProcessors: async () => [] } })
@@ -29,7 +32,17 @@ mock.module('../utils/paimonFuction.js', { namedExports: {
   convertSentenceToArray: text => (Array.isArray(text) ? text : [text]).flatMap(item => String(item).split('\n').filter(Boolean)),
   extractCharacterName() {}, splitString_Enter: text => (Array.isArray(text) ? text : [text]), processCQMessage: text => text
 } })
-mock.module('../utils/chatCooldown.js', { defaultExport: { check: async () => ({ canChat: true }), end() {} } })
+const cooldownCalls = []
+let cooldownCanChat = true
+mock.module('../utils/chatCooldown.js', { defaultExport: {
+  async check(...args) { cooldownCalls.push(['check', ...args]); return { canChat: cooldownCanChat } },
+  async start(...args) { cooldownCalls.push(['start', ...args]) },
+  end(...args) { cooldownCalls.push(['end', ...args]) }
+} })
+let judgeReply
+mock.module('../model/SubLLM.js', { namedExports: { SubLLM: class {
+  async chat(prompt) { return judgeReply(JSON.parse(prompt.slice(prompt.indexOf('\n') + 1))) }
+} } })
 const requests = []
 let scriptedResponse
 mock.module('../model/core.js', { defaultExport: {
@@ -40,7 +53,7 @@ Config.getConfig = () => Object.fromEntries(Object.entries(Config).filter(([, va
 mock.module('../utils/config.js', { namedExports: { Config } })
 globalThis.Bot = { uin: [] }
 globalThis.redis = { get: async () => null }
-globalThis.logger = { info() {}, error(error) { throw error } }
+globalThis.logger = { info() {}, debug(message) { throw new Error(message) }, error(error) { throw error } }
 const { splitGreeting } = await import('../utils/redactPrivateNumbers.js')
 const { chatgpt } = await import('../apps/chat.js')
 const { groupReply } = await import('../utils/groupReply.js')
@@ -246,6 +259,19 @@ test('自主回复复用正常聊天入口和全局提供商，不传禁用工�
   assert.equal(requests.length, 1)
 })
 
+test('自主聊天桥接把发送资格回调原样传给真实聊天入口', async () => {
+  const e = { isGroup: true, group_id: '100', group: { group_id: '100' }, self_id: '999', user_id: '123',
+    sender: { user_id: '123', role: 'member' }, msg: '开放话题', raw_message: '开放话题', message: [] }
+  const chat = Object.create(chatgpt.prototype)
+  chat.e = e
+  Config.blacklist = []
+  Config.whitelist = []
+  const onAnswerRequest = () => {}
+  requests.length = 0
+  await chat.chatgpt_for_firstperson_call(e, { automatic: true, onAnswerRequest })
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0][4].onAnswerRequest, onAnswerRequest)
+})
 test('聊天记忆日志按实际注入条目计数，不能把非空召回显示为零条', async (t) => {
   const { MemoryStore } = await import('../utils/memory/store.js')
   const candidates = [
@@ -593,4 +619,169 @@ test('引用转发按「引用文本 → 引用转发 → 用户正文」进入 
   assert.deepEqual(calls, ['F1'], '引用转发只拉一次')
   assert.ok(prompt.indexOf('引用文本') < prompt.indexOf('转发内容'), '引用文本在前')
   assert.ok(prompt.indexOf('转发内容') < prompt.indexOf('用户正文'), '转发内容在用户正文之前')
+})
+
+test('自主回复忽略活跃的用户冷却，不检查、创建或清除冷却', async t => {
+  const previous = Config.switch_ChatCooldown
+  Config.switch_ChatCooldown = true
+  cooldownCanChat = false
+  cooldownCalls.length = requests.length = 0
+  t.after(() => {
+    Config.switch_ChatCooldown = previous
+    cooldownCanChat = true
+    cooldownCalls.length = requests.length = 0
+  })
+  const e = { self_id: '999', group_id: '100', isGroup: true, user_id: '123',
+    sender: { user_id: '123', role: 'member' }, message: [] }
+  const chat = Object.create(chatgpt.prototype)
+  chat.e = e
+  await chat.abstractChat(e, '自动话题', 'responses', false, { automatic: true })
+  assert.equal(requests.length, 1)
+  assert.deepEqual(cooldownCalls, [])
+})
+
+// 通过真实观察器→判断→聊天入口推进生命周期，仅替换模型、平台和 Redis 边界。
+const settleLifecycle = async () => { await delay(20); for (let i = 0; i < 10; i++) await setImmediate() }
+function lifecycle(t) {
+  const previous = { ...Config }
+  Config.groupReply = { enabled: false }
+  groupReply.prune()
+  Object.assign(Config, {
+    defaultProviderId: 'responses', enableMemory: false, chat_for_First_person: true,
+    switch_ChatCooldown: true, whitelist: [], blacklist: [], promptBlockWords: [], blockWords: [],
+    groupReply: { enabled: true, groups: [{ groupId: '100', switchOn: true, debounceSeconds: 0 }] }
+  })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 })
+  t.mock.method(redis, 'get', async () => null)
+  redis.set = async () => {}
+  cooldownCalls.length = requests.length = 0
+  judgeReply = async data => ({ text: JSON.stringify({ confidence: 1, candidate: data.candidateLabels[0] }) })
+  const output = []
+  const e = { self_id: '999', group_id: '100', group: { group_id: '100' }, isGroup: true, user_id: '123',
+    sender: { user_id: '123', role: 'member' }, msg: '普通话题', raw_message: '普通话题',
+    message: [{ type: 'text', text: '普通话题' }], message_id: 'lifecycle-message', seq: 101,
+    reply: async value => { output.push(value); return true } }
+  const direct = async () => {
+    const chat = Object.create(chatgpt.prototype)
+    chat.e = e
+    return chat.abstractChat(e, '直接问题', 'responses')
+  }
+  const start = async () => { groupReply.observe(e); t.mock.timers.tick(10000); await settleLifecycle() }
+  t.after(() => {
+    Config.groupReply = { enabled: false }
+    groupReply.prune()
+    for (const key of Object.keys(Config)) delete Config[key]
+    Object.assign(Config, previous)
+    delete redis.set
+    scriptedResponse = judgeReply = undefined
+    cooldownCalls.length = requests.length = 0
+  })
+  return { e, output, direct, start }
+}
+
+test('判断通过后正文尚未 dispatch，直接呼叫阻止旧自主请求且不发错误回复', async t => {
+  const flow = lifecycle(t)
+  const prepared = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const dispatched = []
+  scriptedResponse = async (prompt, conversation, use, e, options) => {
+    if (options.groupAutoReply) { prepared.resolve(); await release.promise }
+    options.onAnswerRequest?.()
+    dispatched.push(prompt)
+    return { noMsg: true }
+  }
+  await flow.start()
+  await prepared.promise
+  await flow.direct()
+  release.resolve()
+  await settleLifecycle()
+  assert.deepEqual(dispatched, ['直接问题'])
+  assert.deepEqual(flow.output, [])
+  assert.deepEqual(cooldownCalls.map(([method]) => method), ['check', 'start', 'end'])
+})
+
+test('正文已 dispatch 后直接回答和自主回答都发送，自主 finally 不解除直接请求冷却', async t => {
+  const flow = lifecycle(t)
+  const automaticBody = Promise.withResolvers()
+  const directBody = Promise.withResolvers()
+  const dispatched = []
+  scriptedResponse = async (prompt, conversation, use, e, options) => {
+    options.onAnswerRequest?.()
+    dispatched.push(prompt)
+    if (options.groupAutoReply) {
+      assert.equal(e.message_id, 'lifecycle-message')
+      assert.equal(e.seq, 101)
+      await automaticBody.promise
+      return { text: '自主正文' }
+    }
+    await directBody.promise
+    return { text: '直接正文' }
+  }
+  await flow.start()
+  const direct = flow.direct()
+  await settleLifecycle()
+  assert.deepEqual(dispatched, ['普通话题', '直接问题'])
+  groupReply.observe({ ...flow.e, message_id: 'next-message', msg: '下一批话题', raw_message: '下一批话题' })
+  t.mock.timers.tick(30000)
+  await settleLifecycle()
+  assert.deepEqual(dispatched, ['普通话题', '直接问题'], '同群自主生成中不并发开启下一批')
+  automaticBody.resolve()
+  await settleLifecycle()
+  assert.deepEqual(flow.output, [['自主正文']])
+  assert.deepEqual(cooldownCalls.map(([method]) => method), ['check', 'start'])
+  directBody.resolve()
+  await direct
+  assert.deepEqual(flow.output, [['自主正文'], ['直接正文']])
+  assert.deepEqual(cooldownCalls.map(([method]) => method), ['check', 'start', 'end'])
+})
+
+test('自主分段发送未结束时第一人称直接入口仍发送，后续正文轮次不被接管取消', async t => {
+  const flow = lifecycle(t)
+  const firstSend = Promise.withResolvers()
+  flow.e.reply = async value => {
+    flow.output.push(value)
+    if (value === '工具首段') await firstSend.promise
+    return true
+  }
+  let automaticRounds = 0
+  scriptedResponse = async (prompt, conversation, use, e, options) => {
+    options.onAnswerRequest?.()
+    if (!options.groupAutoReply) return { text: '直接正文' }
+    automaticRounds++
+    await e.reply('工具首段')
+    options.onAnswerRequest?.()
+    automaticRounds++
+    await e.reply('工具后续段')
+    return { text: '自主最终正文' }
+  }
+  await flow.start()
+  assert.deepEqual(flow.output, ['工具首段'])
+  const chat = Object.create(chatgpt.prototype)
+  chat.e = flow.e
+  await chat.chatgpt_for_firstperson_call(flow.e)
+  assert.deepEqual(flow.output, ['工具首段', ['直接正文']])
+  firstSend.resolve()
+  await settleLifecycle()
+  assert.equal(automaticRounds, 2)
+  assert.deepEqual(flow.output, ['工具首段', ['直接正文'], '工具后续段', ['自主最终正文']])
+})
+
+test('直接呼叫发生在判断请求中，判断结果不能再进入正式正文', async t => {
+  const flow = lifecycle(t)
+  const judgment = Promise.withResolvers()
+  let judged = 0
+  judgeReply = async () => { judged++; return judgment.promise }
+  const dispatched = []
+  scriptedResponse = async (prompt, conversation, use, e, options) => {
+    options.onAnswerRequest?.()
+    dispatched.push(prompt)
+    return { text: '直接正文' }
+  }
+  await flow.start()
+  assert.equal(judged, 1)
+  await flow.direct()
+  judgment.resolve({ text: '{"confidence":1,"candidate":"c1"}' })
+  await settleLifecycle()
+  assert.deepEqual(dispatched, ['直接问题'])
+  assert.deepEqual(flow.output, [['直接正文']])
 })

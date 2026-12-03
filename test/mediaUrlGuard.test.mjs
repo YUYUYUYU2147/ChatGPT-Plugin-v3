@@ -34,7 +34,7 @@ globalThis.Bot = {}
 globalThis.segment = {}
 
 // 内容探测依赖宿主的 file-type（宿主 package.json 声明）。缺失时相关用例跳过而不是判红：
-// 判断依据是「能不能真的 import 到」，而不是某个配置项——本地精简安装与 CI 都走这条路。
+// 判断依据是「能不能真的 import 到」，而不是某个配置项——本地精简安装就走这条路。
 let hasFileType = true
 try {
   await import('file-type')

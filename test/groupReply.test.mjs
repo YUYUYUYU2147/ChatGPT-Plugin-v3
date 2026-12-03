@@ -44,6 +44,7 @@ beforeEach(() => {
   decision = async () => ({ text: '{"confidence":0}' })
   respond = async (e, options) => {
     assert.equal(options.automatic, true)
+    options.onAnswerRequest()
     assert.equal(e.sender.role, 'member')
     await e.reply(e.msg)
   }
@@ -387,7 +388,7 @@ test('直接呼叫取消待判断批次，也使正在运行的判断失效', as
   assert.match(infos[0], /取消回复/)
 })
 
-test('自主回复已开始发送时，晚到的直接呼叫与同消息重复事件不能再次接管', async () => {
+test('自主回复已开始发送时，晚到的直接入口不再被独占归属阻止，重复事件仍不另开自主批次', async () => {
   Config.groupReply.groups.forEach(g => { g.debounceSeconds = 0 })
   decision = async data => ({ text: JSON.stringify({ confidence: 1, candidate: data.candidateLabels[0] }) })
   let completeSend
@@ -397,19 +398,22 @@ test('自主回复已开始发送时，晚到的直接呼叫与同消息重复�
   groupReply.observe(e)
   await tick(60000)
   assert.deepEqual(replies, ['派蒙你好'])
-  assert.equal(groupReply.markHandled(e), false, '直接入口必须跳过已经由自主回复发送的消息')
+  assert.equal(groupReply.markHandled(e), true, '自主发送不阻止直接入口')
   const duplicate = { ...e }
   groupReply.observe(duplicate)
-  assert.equal(groupReply.markHandled(duplicate), false, '同消息的另一事件对象共享回复归属')
+  assert.equal(groupReply.markHandled(duplicate), true, '重复事件对象也不受独占归属限制')
   assert.equal(requests[0].data.history[0].claim, undefined, '内部回复归属不能传给模型')
   completeSend()
   await settle()
 })
 
-test('自主回复仍在生成、尚未发送时，直接呼叫优先接管并阻止自主发送', async () => {
+test('自主正文已请求、尚未发送时，直接呼叫和自主结果都保留', async () => {
   decision = async data => ({ text: JSON.stringify({ confidence: 1, candidate: data.candidateLabels[0] }) })
   let finishGeneration
-  respond = e => new Promise(resolve => { finishGeneration = async () => { await e.reply('自主回复'); resolve() } })
+  respond = (e, options) => {
+    options.onAnswerRequest()
+    return new Promise(resolve => { finishGeneration = async () => { await e.reply('自主回复'); resolve() } })
+  }
   const e = event('派蒙你好')
   groupReply.observe(e)
   await tick(60000)
@@ -417,7 +421,7 @@ test('自主回复仍在生成、尚未发送时，直接呼叫优先接管并�
   await e.reply('直接回复')
   await finishGeneration()
   await settle()
-  assert.deepEqual(replies, ['直接回复'])
+  assert.deepEqual(replies, ['直接回复', '自主回复'])
 })
 
 test('判断和发送前复查群开关及闭嘴状态；重新开启后不复用已清理的记录', async () => {
@@ -432,7 +436,7 @@ test('判断和发送前复查群开关及闭嘴状态；重新开启后不复�
   assert.equal(replies.length, 0)
   Config.groupReply.groups[0].switchOn = true
   decision = async data => ({ text: JSON.stringify({ confidence: 1, candidate: data.candidateLabels[0] }) })
-  respond = async e => { Config.groupReply.groups[0].switchOn = false; await e.reply('关闭后不发送') }
+  respond = async (e, options) => { options.onAnswerRequest(); Config.groupReply.groups[0].switchOn = false; await e.reply('关闭后不发送') }
   groupReply.observe(event('新数据'))
   await tick(60000)
   assert.equal(requests[1].data.history.length, 1)

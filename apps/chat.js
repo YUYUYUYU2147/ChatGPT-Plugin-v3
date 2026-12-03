@@ -701,7 +701,7 @@ export class chatgpt extends plugin {
   /**
    * bot现在可以对「包含第一人称的句子」回复
    */
-  async chatgpt_for_firstperson_call(e, { automatic = false } = {}) {
+  async chatgpt_for_firstperson_call(e, { automatic = false, onAnswerRequest } = {}) {
     if (!automatic && !Config.chat_for_First_person) {
       logger.info('[chatgpt] AI回应第一人称呼叫已关闭，不予理会')
       return false
@@ -741,7 +741,7 @@ export class chatgpt extends plugin {
     }
     if (!(await this.canGPT_blackAndWhitelist(e))) return false
 
-    await this.abstractChat(e, prompt, use, false, { automatic })
+    await this.abstractChat(e, prompt, use, false, { automatic, onAnswerRequest })
   }
 
   /** 黑白名单过滤及速率限制后可进行对话 */
@@ -851,7 +851,7 @@ export class chatgpt extends plugin {
     return true;
   }
 
-  async abstractChat(e, prompt, use, forcePictureMode = false, { automatic = false } = {}) {
+  async abstractChat(e, prompt, use, forcePictureMode = false, { automatic = false, onAnswerRequest } = {}) {
     const providerSource = structuredClone(Config.getConfig())
     let profile
     try { profile = resolveProvider(providerSource.defaultProviderId, providerSource) } catch (err) { await this.reply(err.message, true); return false }
@@ -976,7 +976,10 @@ export class chatgpt extends plugin {
     let conversation = {}
     const key = providerConversationKey(profile, e.isGroup && config.groupMerge ? e.group_id.toString() : e.sender.user_id)
     let ctime = new Date()
-    previousConversation = (key ? await redis.get(key) : null) || JSON.stringify({
+    // 「Redis 中无该会话」判定先例：作为会话首轮标志传下去，供 when:"session"
+    // 的上下文注入条目触发（docs/adr/0016）；#结束对话或过期后下一轮重新为真
+    const savedConversation = key ? await redis.get(key) : null
+    previousConversation = savedConversation || JSON.stringify({
       sender: e.sender,
       ctime,
       utime: ctime,
@@ -1002,22 +1005,25 @@ export class chatgpt extends plugin {
       invocationId: previousConversation.invocationId,
       conversationSignature: previousConversation.conversationSignature,
       bingToken: previousConversation.bingToken,
-      replyTimestamps: previousConversation.replyTimestamps || []
+      replyTimestamps: previousConversation.replyTimestamps || [],
+      isNewConversation: !savedConversation
     }
 
     let handler = this.e.runtime?.handler || {
       has: (arg1) => false
     }
 
-    /** 检查对话冷却 */
-    const cooldownResult = await ChatCooldown.check(e.user_id, e.group_id, e.isMaster)
-    if (!cooldownResult.canChat) {
-      logger.info(`[Chatgpt][ChatCooldown]${e.user_id}上一次对话未完成，跳过此次对话，超时时间剩余 ${cooldownResult.remainingTime} 秒`)
-      return false
+    // 自主回复由群级 running 串行化，不读写直接对话的用户冷却。
+    if (!automatic) {
+      const cooldownResult = await ChatCooldown.check(e.user_id, e.group_id, e.isMaster)
+      if (!cooldownResult.canChat) {
+        logger.info(`[Chatgpt][ChatCooldown]${e.user_id}上一次对话未完成，跳过此次对话，超时时间剩余 ${cooldownResult.remainingTime} 秒`)
+        return false
+      }
+      // 标记对话开始
+      if (config.switch_ChatCooldown)
+        await ChatCooldown.start(e.user_id, e.group_id)
     }
-    // 标记对话开始
-    if (config.switch_ChatCooldown)
-      await ChatCooldown.start(e.user_id, e.group_id)
 
     // 加载相关记忆（V2：按当前问题相关性召回，非最新N条）
     if (config.enableMemory) {
@@ -1060,7 +1066,7 @@ export class chatgpt extends plugin {
 
       // 自主回复可能选中较早的消息：引用身份保留在 e，回答上下文另从群内最新记录读取。
       const options = automatic && e.isGroup
-        ? { groupAutoReply: true, settings: { enableGroupContext: true, groupContextFromLatest: true } }
+        ? { groupAutoReply: true, onAnswerRequest, settings: { enableGroupContext: true, groupContextFromLatest: true } }
         : {}
       let chatMessage = await Core.sendMessage.bind(this)(prompt, conversation, profile.id, e, { ...options, allowFallback: true, providerSource })
       if (chatMessage?.noMsg) {
@@ -1717,6 +1723,8 @@ export class chatgpt extends plugin {
       }
       if (withAvatar) await avatarReply.send(e, response, chatMessage.actualProviderId || profile.id)
     } catch (err) {
+      // 正文尚未请求时被直接呼叫接管属于正常取消，不发送错误提示。
+      if (automatic && err?.code === 'GROUP_REPLY_CANCELLED') return false
       logger.error(err)
       if (err === 'Error: {"detail":"Conversation not found"}') {
         await this.destroyConversations(err)
@@ -1734,7 +1742,7 @@ export class chatgpt extends plugin {
         }
       }
     } finally {
-      ChatCooldown.end(e.user_id, e.group_id)
+      if (!automatic) ChatCooldown.end(e.user_id, e.group_id)
     }
   }
 

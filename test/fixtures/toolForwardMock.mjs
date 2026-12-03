@@ -6,10 +6,15 @@
 export function createToolForwardMock() {
   /** 记录经 sendToolRoundTextForwardMsg 外发的工具轮文本（供断言） */
   const forwardCalls = []
+  /** 记录经 sendToolCallForwardMsg 外发的工具调用与返回（供断言） */
+  const toolCallForwardCalls = []
   return {
     forwardCalls,
+    toolCallForwardCalls,
     namedExports: {
-      sendToolCallForwardMsg() {},
+      sendToolCallForwardMsg(e, records, title) {
+        toolCallForwardCalls.push({ records, title })
+      },
       sendToolRoundTextForwardMsg(e, entries) {
         forwardCalls.push(entries)
       }

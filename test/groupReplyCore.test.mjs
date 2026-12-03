@@ -6,15 +6,30 @@ import { createToolForwardMock } from './fixtures/toolForwardMock.mjs'
 // 隔离工具、框架和 provider 边界；实际执行 Core 的各 provider 请求组装与 SubLLM 调用。
 // 按 import 列表提供未使用工具的桩，避免导入整个宿主；这里不是源码断言。
 const source = fs.readFileSync(new URL('../model/core.js', import.meta.url), 'utf8')
+const defaultMessageTriggerArgs = []
 for (const [, name, path] of source.matchAll(/import \{ (\w+) \} from '(\.\.\/utils\/(?:tools|anythingllm)\/[^']+)'/g)) {
-  if (name === 'mergeTrustedToolArgs') continue
+  if (name === 'mergeTrustedToolArgs' || name === 'DefaultMessageTriggerTool' || name === 'APTool') continue
   mock.module(path, { namedExports: { [name]: class { constructor() { throw new Error(`不应收集工具 ${name}`) } } } })
 }
+mock.module('../utils/tools/APTool.js', { namedExports: { APTool: class {
+  constructor() { this.name = 'draw'; this.description = '绘图'; this.parameters = { type: 'object', properties: {} } }
+  function() { return { name: this.name, description: this.description, parameters: this.parameters } }
+} } })
+mock.module('../utils/tools/DefaultMessageTriggerTool.js', { namedExports: { DefaultMessageTriggerTool: class {
+  constructor() {
+    this.name = 'triggerDefaultMessage'
+    this.description = '测试工具'
+    this.parameters = { type: 'object', properties: {} }
+    this.allowedKeywords = new Set(['测试关键词'])
+    this.func = async args => { defaultMessageTriggerArgs.push(args); return '已触发' }
+  }
+  function() { return { name: this.name, description: this.description, parameters: this.parameters } }
+} } })
 mock.module('../utils/common.js', { namedExports: {
   extractContentFromFile() {}, formatDate: () => '现在', parseSourceImg() {}, getMasterQQ: async () => [],
-  getUin: e => e.self_id, getUserData: async () => ({}), normalizeChatMode: mode => mode
+  getUin: e => e.self_id, getUserData: async () => ({}), normalizeChatMode: mode => mode, sleep: async () => {}
 } })
-mock.module('../../../lib/common/common.js', { defaultExport: {} })
+mock.module('../../../lib/common/common.js', { defaultExport: { sleep: async () => {} } })
 mock.module('../utils/mcp.js', { defaultExport: {} })
 // toolForward 统一测试桩（fixtures/toolForwardMock.mjs）
 const toolForwardMock = createToolForwardMock()
@@ -83,7 +98,13 @@ function groupHistoryFixture() {
   return { selected, latest, historyCalls }
 }
 
-const groupAutoReplyPrompt = '【群聊自主回复】\n本次回复由群聊自主回复触发，不代表群友正在与你对话。请结合群聊历史、@和引用，判断待回复消息是对谁说的；对象不明时，不要默认是你。若消息是对他人说的，可以第三方身份自然参与，但不要冒认他人的身份、发言或行为。不要输出判断过程。'
+const groupAutoReplyPrompt = `【群聊自主回复】
+本次不是答题，而是群里的插话：下面这条消息不是发给你的，没有 @ 你，没有人问你，也没有人在等你的回答，它只是群里刚出现、值得接一句的话。
+- 把它当你开口的由头，不要当问题回答。不要解释自己知不知道、玩没玩过、在不在场；不要为被讨论的人或事物辩解、澄清、下结论。
+- 不要复述原话，也不要用「你说得对／你说错了」这类对着它表态的句式；直接说自己的看法。
+- 不要用「你」去承接这句话，要指代时用「你们」「大家」。引用只是标出你在接哪一句，不代表对方在跟你说话。
+- 像普通群友插话：可以说自己的看法、喜好、吐槽、联想，也可以顺着话题向群里抛一句问题；一到两句，别写成解答。
+- 拿不准是谁在跟谁说话时，当作旁听到的闲聊。如果消息里明确叫了你的名字，才按正常对话回应。不要提到这条说明，也不要输出判断过程。`
 
 for (const provider of ['api', 'responses', 'claude', 'gemini']) {
   test(`${provider} 仅群聊自主回复在系统提示词末尾附加交流对象说明`, async () => {
@@ -96,12 +117,22 @@ for (const provider of ['api', 'responses', 'claude', 'gemini']) {
     assert.ok(system.endsWith(groupAutoReplyPrompt))
     assert.equal(system.split('【群聊自主回复】').length - 1, 1)
     assert.match(system, /最近消息/)
+    // 自主回复不能再断言「现在问你的人就是 TA」，否则与末尾的插话说明互相矛盾
+    assert.doesNotMatch(system, /who asks you now is/)
+    assert.match(system, /latest message is from .*not necessarily addressed to you/)
+    // 一对一的群上下文提示语（「回答问题」「不要把我和其他人弄混」）不适用于插话
+    assert.doesNotMatch(system, /回答问题的时候要主动参考/)
+    assert.match(system, /只用来理解大家在聊什么/)
 
     await core.sendMessage(selected.raw_message, {}, provider, selected, {
       enableSmart: false, settings: { enableGroupContext: true, groupContextFromLatest: true }
     })
     const normalSystem = requests.at(-1).options.system || requests.at(-1).options.systemMessage || requests.at(-1).options.instructions
     assert.doesNotMatch(normalSystem, /【群聊自主回复】/)
+    // 普通对话保持原措辞与提示语
+    assert.match(normalSystem, /who asks you now is/)
+    assert.match(normalSystem, /不要把我和其他人弄混/)
+    assert.doesNotMatch(normalSystem, /只用来理解大家在聊什么/)
   })
 
   test(`${provider} 自主回复使用群内最新补充信息，普通回复仍从原消息读取记录`, async () => {
@@ -131,16 +162,24 @@ for (const provider of ['api', 'responses', 'claude', 'gemini']) {
   })
 
   test(`${provider} 显式禁用本地和内置 tools，保留普通提示词与模型参数`, async () => {
-    const result = await core.sendMessage('问题', {}, provider, event, { disableTools: true })
-    assert.equal(result.text, '正常回复')
-    const request = requests.at(-1)
-    assert.deepEqual(request.tools, [])
-    assert.equal(request.options.completionParams?.tools, undefined)
-    assert.equal(request.options.search || false, false)
-    assert.equal(request.options.codeExecution || false, false)
-    assert.equal(Config.smartMode, true)
-    if (provider === 'api') assert.match(request.options.systemMessage, /^You are 测试称呼 /)
-    assert.ok(request.options.system || request.options.systemMessage || request.options.instructions)
+    const geminiRow = Config.getConfig().modelProviders.gemini[0]
+    const prevReplyChannelMode = geminiRow.geminiReplyChannelMode
+    if (provider === 'gemini') geminiRow.geminiReplyChannelMode = 'meow'
+    try {
+      const result = await core.sendMessage('问题', {}, provider, event, { disableTools: true })
+      assert.equal(result.text, '正常回复')
+      const request = requests.at(-1)
+      assert.deepEqual(request.tools, [])
+      assert.equal(request.options.completionParams?.tools, undefined)
+      assert.equal(request.options.search || false, false)
+      assert.equal(request.options.codeExecution || false, false)
+      if (provider === 'gemini') assert.equal(request.options.geminiReplyChannel, false)
+      assert.equal(Config.smartMode, true)
+      if (provider === 'api') assert.match(request.options.systemMessage, /^You are 测试称呼 /)
+      assert.ok(request.options.system || request.options.systemMessage || request.options.instructions)
+    } finally {
+      geminiRow.geminiReplyChannelMode = prevReplyChannelMode
+    }
   })
 
   test(`${provider} 判断使用独立系统提示词且不带 tools`, async () => {
@@ -205,23 +244,62 @@ test('没有消息标识的合成事件不进入群历史', async () => {
 })
 
 for (const provider of ['api', 'responses']) {
-  test(`${provider} 上下文超限重试仍读取最新记录并保留引用身份`, async t => {
+  test(`${provider} 上下文超限不再压缩重试：只请求一次，清该通道会话并结束对话`, async t => {
     const { selected, historyCalls } = groupHistoryFixture()
-    const requestStart = requests.length
-    remainingContextFailures = 2
-    t.after(() => { remainingContextFailures = 0 })
-    await core.sendMessage(selected.raw_message, {}, provider, selected, {
-      enableSmart: false, groupAutoReply: true, settings: { enableGroupContext: true, groupContextFromLatest: true }
+    const deleted = []
+    const previousDel = globalThis.redis.del
+    globalThis.redis.del = async key => { deleted.push(String(key)); return 1 }
+    t.after(() => {
+      if (previousDel) globalThis.redis.del = previousDel
+      else delete globalThis.redis.del
+      remainingContextFailures = 0
     })
-    assert.deepEqual(historyCalls, [20, 15, 10].map(count => ({ seq: 0, count })))
-    for (const request of requests.slice(requestStart)) {
-      assert.match(request.options.systemMessage || request.options.instructions, /打游戏突然没声音了，但是麦克风还能用/)
-      assert.ok((request.options.systemMessage || request.options.instructions).endsWith(groupAutoReplyPrompt))
-    }
-    assert.equal(selected.message_id, 'selected-message')
-    assert.equal(selected.seq, 101)
+    remainingContextFailures = 2
+    const requestStart = requests.length
+    const replies = []
+    // sendMessage 的 this 是插件实例（负责真正发消息）；测试里只提供 reply 即可
+    const owner = { reply: async text => { replies.push(String(text)) } }
+
+    // 已对用户明说「本次对话结束」，因此不抛错、也不再回退重试，直接返回 null
+    const result = await core.sendMessage.call(owner, selected.raw_message, {}, provider, selected, {
+      allowFallback: false, enableSmart: false, settings: { enableGroupContext: true, groupContextFromLatest: true }
+    })
+    assert.equal(result, null)
+
+    assert.equal(requests.length - requestStart, 1, '超限后不再按递减窗口重试')
+    assert.equal(historyCalls.length, 1, '不再用不同窗口长度重建群记录')
+    assert.ok(replies.some(text => text.includes('字数超限')), '要告知用户本次对话已结束')
+    // 删的必须是 apps/chat.js 落盘用的那套 V2 键：旧格式早已无人写入，删了等于没删
+    assert.equal(deleted.length, 2, `预期删会话与情绪两条键，实际 ${deleted.join(', ')}`)
+    assert.match(deleted[0], new RegExp(`^CHATGPT:CONVERSATIONS_V2:${provider}:.+:123$`))
+    assert.equal(deleted[1], 'CHATGPT:WRONG_EMOTION:123')
   })
 }
+
+test('群合并开启时超限清的是群维度会话键', async t => {
+  const { selected } = groupHistoryFixture()
+  const deleted = []
+  const previousDel = globalThis.redis.del
+  const cfg = Config.getConfig()
+  const previousMerge = cfg.groupMerge
+  globalThis.redis.del = async key => { deleted.push(String(key)); return 1 }
+  cfg.groupMerge = true
+  t.after(() => {
+    if (previousDel) globalThis.redis.del = previousDel
+    else delete globalThis.redis.del
+    cfg.groupMerge = previousMerge
+    remainingContextFailures = 0
+  })
+  remainingContextFailures = 1
+  const replies = []
+  const result = await core.sendMessage.call({ reply: async text => { replies.push(String(text)) } }, selected.raw_message, {}, 'api', selected, {
+    allowFallback: false, enableSmart: false, settings: { enableGroupContext: true }
+  })
+  assert.equal(result, null)
+  assert.match(deleted[0], /^CHATGPT:CONVERSATIONS_V2:api:.+:100$/)
+  assert.equal(deleted[1], 'CHATGPT:WRONG_EMOTION:123')
+  assert.ok(replies.some(text => text.includes('字数超限')))
+})
 
 test('显式禁用工具后，正常调用仍可使用原有 provider 内置工具', async () => {
   for (const provider of ['responses', 'claude', 'gemini']) {
@@ -234,6 +312,60 @@ test('显式禁用工具后，正常调用仍可使用原有 provider 内置工�
       assert.equal(request.options.codeExecution, true)
     }
   }
+})
+
+test('私聊工具上下文缺少 group_id 时使用发送者 ID，不传字面 undefined', async t => {
+  const config = Config.getConfig()
+  const keys = [
+    'enableDefaultMessageTriggerTool', 'serpSourceArr', 'toolDefaultArr', 'toolGameQueryArr',
+    'drawToolsArr', 'enableMcp', 'toolGroupAdminArr', 'disable_sendMessage_tool', 'disable_SendAvatarTool',
+    'switch_atOtherUserTool', 'poke_userIDs', 'agent_MarkmapToolSwitch', 'agent_SandboxSwitch',
+    'agent_LocalSandboxSwitch', 'agent_RemoteSandboxSwitch', 'agent_VercelSandboxSwitch', 'getPixivTool',
+    'switch_EmojiTool', 'enableMemory', 'enableEmojiLikeTool', 'mediaRecognitionGeminiTool',
+    'viewForwardMsgTool', 'ScheduleTask_Tool', 'TTSAudio_Tool', 'generateMathRender_ToolSwitch',
+    'generateHtml_ToolSwitch', 'generateGraphCalculator_ToolSwitch', 'anythingllm_enable'
+  ]
+  const previous = Object.fromEntries(keys.map(key => [key, config[key]]))
+  t.after(() => {
+    Object.assign(config, previous)
+    scriptedReply = undefined
+    defaultMessageTriggerArgs.length = 0
+  })
+
+  Object.assign(config, {
+    enableDefaultMessageTriggerTool: true,
+    serpSourceArr: [], toolDefaultArr: [], toolGameQueryArr: [], drawToolsArr: [],
+    enableMcp: false, toolGroupAdminArr: [], disable_sendMessage_tool: true, disable_SendAvatarTool: true,
+    switch_atOtherUserTool: false, poke_userIDs: '', agent_MarkmapToolSwitch: false,
+    agent_SandboxSwitch: false, agent_LocalSandboxSwitch: false, agent_RemoteSandboxSwitch: false,
+    agent_VercelSandboxSwitch: false, getPixivTool: false, switch_EmojiTool: false, enableMemory: false,
+    enableEmojiLikeTool: false, mediaRecognitionGeminiTool: false, viewForwardMsgTool: false,
+    ScheduleTask_Tool: false, TTSAudio_Tool: false, generateMathRender_ToolSwitch: false,
+    generateHtml_ToolSwitch: false, generateGraphCalculator_ToolSwitch: false, anythingllm_enable: false
+  })
+  defaultMessageTriggerArgs.length = 0
+  let modelToolArguments = '{}'
+  scriptedReply = (_client, options) => options.appendMessages?.some(message => message.role === 'tool')
+    ? { text: '完成', id: 'finished' }
+    : { toolCalls: [{ id: 'tool-call', function: { name: 'triggerDefaultMessage', arguments: modelToolArguments } }], id: 'tool-request' }
+
+  const privateEvent = {
+    isGroup: false,
+    user_id: '18500001234',
+    sender: { user_id: '18500001234', role: 'member' },
+    reply() {}
+  }
+  await core.sendMessage.call({ reply: async () => {} }, '执行工具', {}, 'api', privateEvent, { enableSmart: true })
+
+  assert.equal(defaultMessageTriggerArgs.length, 1)
+  assert.equal(defaultMessageTriggerArgs[0].groupId, '18500001234')
+
+  modelToolArguments = JSON.stringify({ groupId: '123abc' })
+  privateEvent.group_id = ''
+  await core.sendMessage.call({ reply: async () => {} }, '执行工具', {}, 'api', privateEvent, { enableSmart: true })
+
+  assert.equal(defaultMessageTriggerArgs.length, 2)
+  assert.equal(defaultMessageTriggerArgs[1].groupId, '18500001234')
 })
 
 for (const type of ['api', 'responses', 'claude', 'gemini']) {
@@ -391,3 +523,257 @@ for (const provider of ['api', 'responses', 'claude', 'gemini']) {
     }
   })
 }
+
+test('Core 进入 Gemini 路径按命中条目透传回复通道协议配置且不改写 thinkingLevel，非 Gemini 不受影响', async () => {
+  const cfg = Config.getConfig()
+  const originalGemini = structuredClone(cfg.modelProviders.gemini)
+  cfg.modelProviders.gemini.push({
+    ...providerDefaults.gemini,
+    id: 'gemini-channel',
+    name: 'gemini-channel',
+    geminiKey: 'test-key',
+    geminiModel: 'gemini-2.5-pro',
+    geminiThinkingLevel: 'high',
+    geminiReplyChannelMode: 'neutral'
+  }, {
+    ...providerDefaults.gemini,
+    id: 'gemini-channel-meow',
+    name: 'gemini-channel-meow',
+    geminiKey: 'test-key',
+    geminiModel: 'gemini-2.5-pro',
+    geminiThinkingLevel: 'low',
+    geminiReplyChannelMode: 'meow'
+  })
+  try {
+    await core.sendMessage('你好', {}, 'gemini-channel', event, { enableSmart: false })
+    const onReq = requests.at(-1)
+    assert.equal(onReq.options.geminiReplyChannel, true)
+    assert.equal(onReq.options.geminiReplyChannelStyle, 'neutral')
+    assert.equal(onReq.options.thinkingLevel, 'high')
+
+    // 开启态的另一种风格也要各自成对透传，且不互相串用
+    await core.sendMessage('你好', {}, 'gemini-channel-meow', event, { enableSmart: false })
+    const meowReq = requests.at(-1)
+    assert.equal(meowReq.options.geminiReplyChannel, true)
+    assert.equal(meowReq.options.geminiReplyChannelStyle, 'meow')
+    assert.equal(meowReq.options.thinkingLevel, 'low')
+
+    await core.sendMessage('你好', {}, 'gemini-channel', event, { enableSmart: false, disableTools: true })
+    const bypassedReq = requests.at(-1)
+    assert.equal(bypassedReq.options.geminiReplyChannel, false)
+    assert.equal(bypassedReq.options.thinkingLevel, 'high')
+
+    await core.sendMessage('你好', {}, 'gemini', event, { enableSmart: false })
+    const offReq = requests.at(-1)
+    assert.equal(offReq.options.geminiReplyChannel, false)
+    assert.equal(offReq.options.geminiReplyChannelStyle, 'meow')
+
+    for (const provider of ['api', 'responses', 'claude']) {
+      await core.sendMessage('你好', {}, provider, event, { enableSmart: false })
+      const otherReq = requests.at(-1)
+      assert.equal(Object.hasOwn(otherReq.options, 'geminiReplyChannel'), false, `${provider} 不应接收 geminiReplyChannel`)
+      assert.equal(Object.hasOwn(otherReq.options, 'geminiReplyChannelStyle'), false, `${provider} 不应接收 geminiReplyChannelStyle`)
+    }
+  } finally {
+    cfg.modelProviders.gemini = originalGemini
+  }
+})
+
+test('Core Gemini 开启回复通道协议时将 session 与 turn 上下文注入下沉为独立选项，关闭或旁路及非 Gemini 维持原行为', async t => {
+  const cfg = Config.getConfig()
+  const originalGemini = structuredClone(cfg.modelProviders.gemini)
+  const prevEnableHooks = cfg.enableHooks
+  const prevHookServers = cfg.hookServers
+  const prevFetch = globalThis.fetch
+
+  const hookUrlSession = 'http://hook.local/session'
+  const hookUrlTurn = 'http://hook.local/turn'
+  globalThis.fetch = async url => {
+    if (String(url) === hookUrlSession) return new Response('【会话首轮注入】欢迎来到测试世界', { status: 200 })
+    if (String(url) === hookUrlTurn) return new Response('【每轮注入】当前天气晴', { status: 200 })
+    throw new Error(`未预期的 fetch: ${url}`)
+  }
+  cfg.enableHooks = true
+  cfg.hookServers = JSON.stringify([
+    { enabled: true, url: hookUrlSession, when: 'session' },
+    { enabled: true, url: hookUrlTurn, when: 'turn' }
+  ])
+  cfg.modelProviders.gemini.push(
+    {
+      ...providerDefaults.gemini,
+      id: 'gemini-sink-on',
+      name: 'gemini-sink-on',
+      geminiKey: 'test-key',
+      geminiModel: 'gemini-2.5-pro',
+      geminiPrompt: '固定静态设定',
+      geminiEnableGoogleSearch: false,
+      geminiEnableCodeExecution: false,
+      geminiReplyChannelMode: 'meow'
+    },
+    {
+      ...providerDefaults.gemini,
+      id: 'gemini-sink-search',
+      name: 'gemini-sink-search',
+      geminiKey: 'test-key',
+      geminiModel: 'gemini-2.5-pro',
+      geminiPrompt: '固定静态设定',
+      geminiEnableGoogleSearch: true,
+      geminiEnableCodeExecution: false,
+      geminiReplyChannelMode: 'meow'
+    },
+    {
+      ...providerDefaults.gemini,
+      id: 'gemini-sink-code',
+      name: 'gemini-sink-code',
+      geminiKey: 'test-key',
+      geminiModel: 'gemini-2.5-pro',
+      geminiPrompt: '固定静态设定',
+      geminiEnableGoogleSearch: false,
+      geminiEnableCodeExecution: true,
+      geminiReplyChannelMode: 'meow'
+    }
+  )
+
+  t.after(() => {
+    cfg.modelProviders.gemini = originalGemini
+    cfg.enableHooks = prevEnableHooks
+    cfg.hookServers = prevHookServers
+    globalThis.fetch = prevFetch
+  })
+
+  const expectedFullInjection = '【会话首轮注入】欢迎来到测试世界\n\n【每轮注入】当前天气晴'
+
+  // 1) 开启协议且无旁路：整份注入（含 session + turn）走 option.contextInjection，不进 option.system
+  await core.sendMessage('你好', { isNewConversation: true }, 'gemini-sink-on', event, { enableSmart: false })
+  const onReq = requests.at(-1)
+  assert.equal(onReq.options.contextInjection, expectedFullInjection)
+  assert.ok(!onReq.options.system.includes('【会话首轮注入】'), '开启协议时 session 注入不得拼进 option.system')
+  assert.ok(!onReq.options.system.includes('【每轮注入】'), '开启协议时 turn 注入不得拼进 option.system')
+
+  // 2) disableTools / search / codeExecution 旁路与协议关闭：照常追加进 option.system，不设 option.contextInjection
+  await core.sendMessage('你好', { isNewConversation: true }, 'gemini-sink-on', event, { enableSmart: false, disableTools: true })
+  const disableToolsReq = requests.at(-1)
+  assert.equal(disableToolsReq.options.contextInjection, undefined)
+  assert.ok(disableToolsReq.options.system.includes(expectedFullInjection), 'disableTools 旁路时注入应保留在 option.system')
+
+  await core.sendMessage('你好', { isNewConversation: true }, 'gemini-sink-search', event, { enableSmart: false })
+  const searchBypassReq = requests.at(-1)
+  assert.equal(searchBypassReq.options.contextInjection, undefined)
+  assert.ok(searchBypassReq.options.system.includes(expectedFullInjection), 'search 旁路时注入应保留在 option.system')
+
+  await core.sendMessage('你好', { isNewConversation: true }, 'gemini-sink-code', event, { enableSmart: false })
+  const codeBypassReq = requests.at(-1)
+  assert.equal(codeBypassReq.options.contextInjection, undefined)
+  assert.ok(codeBypassReq.options.system.includes(expectedFullInjection), 'codeExecution 旁路时注入应保留在 option.system')
+
+  await core.sendMessage('你好', { isNewConversation: true }, 'gemini', event, { enableSmart: false })
+  const offReq = requests.at(-1)
+  assert.equal(offReq.options.contextInjection, undefined)
+  assert.ok(offReq.options.system.includes(expectedFullInjection), '关闭协议时注入应保留在 option.system')
+
+  // 3) 非 Gemini 提供商不受影响
+  for (const provider of ['api', 'responses', 'claude']) {
+    await core.sendMessage('你好', { isNewConversation: true }, provider, event, { enableSmart: false })
+    const otherReq = requests.at(-1)
+    assert.equal(Object.hasOwn(otherReq.options, 'contextInjection'), false)
+    assert.ok(systemOf(otherReq).includes(expectedFullInjection), `${provider} 应照常把上下文注入追加到系统提示`)
+  }
+})
+
+test('Core Gemini 主备回退（开↔关回复通道协议混用）不通过 prepared.system 串用或丢失上下文注入，且一轮只拉取一次', async t => {
+  const cfg = Config.getConfig()
+  const originalGemini = structuredClone(cfg.modelProviders.gemini)
+  const prevFallback = cfg.fallbackProviderId
+  const prevEnableHooks = cfg.enableHooks
+  const prevHookServers = cfg.hookServers
+  const prevFetch = globalThis.fetch
+
+  let fetchCount = 0
+  const hookUrl = 'http://hook.local/fallback'
+  globalThis.fetch = async url => {
+    if (String(url) === hookUrl) {
+      fetchCount++
+      return new Response('【主备测试注入】动态记忆片段', { status: 200 })
+    }
+    throw new Error(`未预期的 fetch: ${url}`)
+  }
+  cfg.enableHooks = true
+  cfg.hookServers = JSON.stringify([{ enabled: true, url: hookUrl, when: 'turn' }])
+  cfg.modelProviders.gemini.push(
+    {
+      ...providerDefaults.gemini,
+      id: 'gemini-fb-on',
+      name: 'gemini-fb-on',
+      geminiKey: 'key-on',
+      geminiModel: 'model-on',
+      geminiPrompt: '主静态设定',
+      geminiEnableGoogleSearch: false,
+      geminiEnableCodeExecution: false,
+      geminiReplyChannelMode: 'meow'
+    },
+    {
+      ...providerDefaults.gemini,
+      id: 'gemini-fb-off',
+      name: 'gemini-fb-off',
+      geminiKey: 'key-off',
+      geminiModel: 'model-off',
+      geminiPrompt: '主静态设定',
+      geminiEnableGoogleSearch: false,
+      geminiEnableCodeExecution: false,
+      geminiReplyChannelMode: 'off'
+    }
+  )
+
+  t.after(() => {
+    scriptedReply = undefined
+    cfg.modelProviders.gemini = originalGemini
+    cfg.fallbackProviderId = prevFallback
+    cfg.enableHooks = prevEnableHooks
+    cfg.hookServers = prevHookServers
+    globalThis.fetch = prevFetch
+  })
+
+  // 方向 1：主开协议 -> 失败回退 -> 备关协议（备不得漏掉上下文注入）
+  fetchCount = 0
+  cfg.fallbackProviderId = 'gemini-fb-off'
+  const beforeOnToOff = requests.length
+  scriptedReply = client => {
+    if (client.model === 'model-on') throw new Error('主线路暂时不可用')
+    return { text: '备用关闭协议完成', id: 'fb-off-id' }
+  }
+  const resOnToOff = await core.sendMessage('测试开转关', {}, 'gemini-fb-on', event, { enableSmart: false, allowFallback: true })
+  assert.equal(resOnToOff.actualProviderId, 'gemini-fb-off')
+  assert.equal(fetchCount, 1, '开→关主备回退一轮只应拉取一次上下文注入')
+  const onToOffAttempts = requests.slice(beforeOnToOff)
+  const primaryOn = onToOffAttempts[0]
+  const backupOff = onToOffAttempts.at(-1)
+  assert.equal(primaryOn.options.contextInjection, '【主备测试注入】动态记忆片段')
+  assert.equal(primaryOn.options.geminiReplyChannel, true)
+  assert.equal(primaryOn.options.geminiReplyChannelStyle, 'meow')
+  assert.ok(!primaryOn.options.system.includes('【主备测试注入】'), '主开协议时注入不得进 option.system')
+  assert.equal(backupOff.options.contextInjection, undefined)
+  assert.equal(backupOff.options.geminiReplyChannel, false)
+  assert.ok(backupOff.options.system.includes('【主备测试注入】动态记忆片段'), '备关协议回退时不得因 prepared.system 漏掉上下文注入')
+
+  // 方向 2：主关协议 -> 失败回退 -> 备开协议（备不得把注入串进 option.system）
+  fetchCount = 0
+  cfg.fallbackProviderId = 'gemini-fb-on'
+  const beforeOffToOn = requests.length
+  scriptedReply = client => {
+    if (client.model === 'model-off') throw new Error('主线路暂时不可用')
+    return { text: '备用开启协议完成', id: 'fb-on-id' }
+  }
+  const resOffToOn = await core.sendMessage('测试关转开', {}, 'gemini-fb-off', event, { enableSmart: false, allowFallback: true })
+  assert.equal(resOffToOn.actualProviderId, 'gemini-fb-on')
+  assert.equal(fetchCount, 1, '关→开主备回退一轮只应拉取一次上下文注入')
+  const offToOnAttempts = requests.slice(beforeOffToOn)
+  const primaryOff = offToOnAttempts[0]
+  const backupOn = offToOnAttempts.at(-1)
+  assert.equal(primaryOff.options.contextInjection, undefined)
+  assert.equal(primaryOff.options.geminiReplyChannel, false)
+  assert.ok(primaryOff.options.system.includes('【主备测试注入】动态记忆片段'), '主关协议时注入应在 option.system')
+  assert.equal(backupOn.options.contextInjection, '【主备测试注入】动态记忆片段')
+  assert.equal(backupOn.options.geminiReplyChannel, true)
+  assert.equal(backupOn.options.geminiReplyChannelStyle, 'meow')
+  assert.ok(!backupOn.options.system.includes('【主备测试注入】'), '备开协议回退时不得因 prepared.system 串入上下文注入')
+})

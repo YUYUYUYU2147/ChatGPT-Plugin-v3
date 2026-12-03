@@ -1,0 +1,11 @@
+#!/bin/sh
+# 本地提交门禁：语法预检 + 路径卫生 + 风格检查（约 1 秒）
+#
+# 这三项是「改名后留下死指针」「测试没挂进脚本」「注释写坏」这类机械错的事后检查，
+# 本仓没有 CI，漏跑一次就等于没验证。慢的套件不进钩子——全量仍以 `npm run check` 为准。
+#
+# 安装（一次）：git config core.hooksPath .githooks
+
+command -v node >/dev/null 2>&1 || exit 0
+# 直接调用 node 执行 check:fast 的三项预检，避免 Windows Git Bash 跨盘符调用 npm 找不到 npm-cli.js
+node test/checkSyntax.mjs && node test/pathLeak.check.mjs && node test/lint.check.mjs

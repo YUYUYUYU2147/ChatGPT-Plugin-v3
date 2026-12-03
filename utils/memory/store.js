@@ -1096,10 +1096,11 @@ export class MemoryStore {
     if (row.forward) payload.forward = row.forward
     if (Array.isArray(row.cards) && row.cards.length) payload.cards = row.cards
     if (row.poke) payload.poke = row.poke
-    await redis.set(key, JSON.stringify(payload))
-    if (retentionDays > 0) await redis.expire(key, retentionDays * 86400)
+    // 先建索引，失败时不写入无法检索的正文；正文失败可能留下悬空索引，读取方会跳过。
     // score 统一为秒（与 getRawMessages 的秒级范围查询一致）
     await redis.zAdd(RAWIDX(gid), { score: Number(payload.time) || Math.floor(Date.now() / 1000), value: String(row.messageId) })
+    await redis.set(key, JSON.stringify(payload))
+    if (retentionDays > 0) await redis.expire(key, retentionDays * 86400)
     // needs_reextract：补录/新消息改变了原文
     // - completed：窗口已提炼，需重提炼
     // - running：消息在模型生成期间到达，不在当前输入中，必须标记，完成后由下一轮重提炼

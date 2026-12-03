@@ -6,6 +6,8 @@ import { avatarOptions } from './utils/avatar/catalog.js'
 import { speakers, vits_emotion_map } from './utils/tts.js'
 import { supportConfigurations as azureRoleList } from './utils/tts/microsoft-azure.js'
 import { formatMcpServersForGuoba, stringifyMcpServersFromGuoba } from './utils/mcpServersGuoba.js'
+import { formatHookServersForGuoba, stringifyHookServersFromGuoba } from './utils/hookServersGuoba.js'
+import { importEntries } from './utils/entryImport.js'
 import { RECALL_MODE_ALL } from './utils/memory/recallMode.js'
 import lodash from "lodash";
 
@@ -50,6 +52,30 @@ function botAccountOptions() {
     if (id) add(id, `${id}（当前未登录）`)
   }
   return options
+}
+
+/**
+ * 粘贴导入的成功提示后缀：用户唯一能确认「解析成了什么、有哪些键没用上」的反馈
+ *
+ * @param {{ importedMcpServers: string[], importedHookCount: number, ignoredKeys: string[] }|null} summary
+ * @returns {string} 形如「（已导入 MCP 服务器：box；注入条目 2 条）」，无导入时为空串
+ */
+function formatImportSummary(summary) {
+  if (!summary) {
+    return ''
+  }
+  const parts = []
+  if (summary.importedMcpServers?.length) {
+    parts.push(`MCP 服务器：${summary.importedMcpServers.join('、')}`)
+  }
+  if (summary.importedHookCount) {
+    parts.push(`注入条目 ${summary.importedHookCount} 条`)
+  }
+  // 凭据类字段被静默丢掉是最难查的形态（上一轮 Authorization 就是），所以列出来
+  if (summary.ignoredKeys?.length) {
+    parts.push(`已忽略未知键：${summary.ignoredKeys.join('、')}`)
+  }
+  return parts.length ? `（已导入 ${parts.join('；')}）` : ''
 }
 
 // 支持锅巴
@@ -813,6 +839,20 @@ export function supportGuoba() {
                 label: '回复内容最大Token数',
                 bottomHelpMessage: '模型单次回复的Token上限，默认65536。注意 Gemini 的思考(thinking) token 也算在这个额度里，调得太小会让长输出被截断',
                 component: 'InputNumber'
+              },
+              {
+                field: 'geminiReplyChannelMode',
+                defaultValue: providerDefaults.gemini.geminiReplyChannelMode,
+                label: '回复通道协议',
+                bottomHelpMessage: '关闭时按普通 Gemini 请求发送。选择「猫神原味」或「中性通道」后，Gemini 完全破限，绕过外审的敏感词检测，并改用「调用工具」的方式交回复：正文由终结回复工具带回，思考单独走思维链，长回复更不容易被截断或拒答；聊天记录里仍只保存干净的对话，随时切换都不用清历史。只对本条目生效，识图等其他 Gemini 条目不受影响；禁用工具、或开启原生搜索/代码执行时自动旁路（不生效）。开启后推荐把上方「思考程度」设为 low。猫神原味（meow）：沿用 Meowssiah 2.1.7 的小猫之神过场段和软萌外置思考引导，效果最接近原预设；中性通道（neutral）：去掉猫神人设和口癖，只保留中性的传输与思考引导。两种风格只影响协议外壳，正文仍严格按你填的设定来写。协议与提示词参考 Meowssiah 2.1.7 预设，原作者 SoliUmbra（Discord「类脑 OΔYΣΣEIA」）。',
+                component: 'Select',
+                componentProps: {
+                  options: [
+                    { label: '关闭', value: 'off' },
+                    { label: '猫神原味（meow）', value: 'meow' },
+                    { label: '中性通道（neutral）', value: 'neutral' }
+                  ]
+                }
               },
             ]
           }
@@ -2007,6 +2047,17 @@ export function supportGuoba() {
           component: 'Switch'
         },
         {
+          field: 'entriesImport',
+          label: '粘贴导入',
+          // 一次性搬运通道：内容只在保存时被解析并入对应表格，本身不落盘，成功后被清空
+          bottomHelpMessage: '支持：MCP 服务器 {"mcpServers": {…}}与上下文注入条目 {"hookServers": […]}',
+          component: 'InputTextArea',
+          componentProps: {
+            rows: 8,
+            placeholder: '{\n  "mcpServers": {\n    "box": {\n      "url": "https://xxxxx.ai/mcp"\n    }\n  },\n  "hookServers": [\n    { "url": "https://xxxxx.ai/hook", "when": "turn" }\n  ]\n}'
+          }
+        },
+        {
           field: 'mcpServers',
           label: 'MCP 服务器配置',
           bottomHelpMessage: '配置 MCP 服务器: stdio 使用 command/args/env，http 使用 Streamable HTTP，sse 使用旧版 SSE；修改后需要重启生效',
@@ -2036,13 +2087,13 @@ export function supportGuoba() {
                 label: '类型',
                 required: true,
                 defaultValue: 'stdio',
-                bottomHelpMessage: 'stdio 为本地进程模式；http 为 Streamable HTTP；sse 为 SSE',
+                bottomHelpMessage: 'Stdio 走本地进程，需填下方「命令」；Streamable HTTP 与 SSE 都连远程地址，需填「URL」。SSE 是旧协议，新服务优先用 Streamable HTTP',
                 component: 'Select',
                 componentProps: {
                   options: [
-                    { label: 'stdio', value: 'stdio' },
-                    { label: 'http', value: 'http' },
-                    { label: 'sse', value: 'sse' }
+                    { label: 'Stdio', value: 'stdio' },
+                    { label: 'Streamable HTTP', value: 'http' },
+                    { label: 'SSE', value: 'sse' }
                   ]
                 }
               },
@@ -2080,6 +2131,119 @@ export function supportGuoba() {
                 component: 'InputTextArea',
                 componentProps: {
                   placeholder: 'NAMESPACE=default'
+                }
+              },
+              {
+                field: 'headers',
+                label: '请求头',
+                bottomHelpMessage: '若使用 http/sse 的自定义请求头（如鉴权），每行一个 KEY=value；value 中可以包含 =，支持 ${ENV_VAR} 引用环境变量（如密钥），明文直填同样有效；stdio 类型忽略；示例：Authorization=Bearer ${MCP_TOKEN}',
+                component: 'InputTextArea',
+                componentProps: {
+                  placeholder: 'Authorization=Bearer ${MCP_TOKEN}'
+                }
+              },
+              {
+                field: 'include',
+                label: '工具白名单',
+                bottomHelpMessage: '可选。只加载列出的工具名，每行一个；留空表示不限制；与黑名单并存时先按白名单过滤再按黑名单剔除；两个 server 提供同名工具时可用它裁剪其中一个的工具面',
+                component: 'InputTextArea',
+                componentProps: {
+                  placeholder: 'memory_search'
+                }
+              },
+              {
+                field: 'exclude',
+                label: '工具黑名单',
+                bottomHelpMessage: '可选。不加载列出的工具名，每行一个；留空表示不剔除；两个 server 提供同名工具时，先连接者保留，后连接者的重名工具会被拒绝加载，可用它绕开冲突',
+                component: 'InputTextArea',
+                componentProps: {
+                  placeholder: 'legacy_tool'
+                }
+              }
+            ]
+          },
+        },
+        {
+          field: 'enableHooks',
+          label: '启用上下文注入',
+          bottomHelpMessage: '每轮（或会话首轮）把 hookServers 各条目端点的响应追加进 system 提示末尾；服务失败只跳过该条目，不影响对话；修改后需重启生效',
+          component: 'Switch'
+        },
+        {
+          field: 'hookServers',
+          label: '上下文注入条目',
+          bottomHelpMessage: '配置注入条目列表：url 填完整端点地址（含路径），或填 server 引用 mcpServers 同名条目的地址；headers 支持密钥；修改后需要重启生效',
+          component: 'GSubForm',
+          componentProps: {
+            multiple: true,
+            schemas: [
+              {
+                field: 'enabled',
+                label: '启用',
+                defaultValue: true,
+                bottomHelpMessage: '关闭后跳过该条目，不删除配置',
+                component: 'Switch'
+              },
+              {
+                field: 'url',
+                label: 'URL',
+                bottomHelpMessage: '完整端点地址（含路径）；与 server 二选一，同时填写时 url 优先',
+                component: 'Input',
+                componentProps: {
+                  placeholder: 'http://127.0.0.1:18011/breath-hook'
+                }
+              },
+              {
+                field: 'server',
+                label: '引用 MCP 服务器',
+                bottomHelpMessage: '填 mcpServers 里的条目名，复用其 url（只取配置值，不要求该 server 已连接）；与 url 二选一',
+                component: 'Input',
+                componentProps: {
+                  placeholder: 'ombre_brain'
+                }
+              },
+              {
+                field: 'headers',
+                label: '请求头',
+                bottomHelpMessage: '每行一个 KEY=value，value 中可以包含 =；value 支持 ${ENV_VAR} 引用环境变量（如密钥），明文直填同样有效；示例：Authorization=Bearer ${OMBRE_TOKEN}',
+                component: 'InputTextArea',
+                componentProps: {
+                  placeholder: 'Authorization=Bearer ${OMBRE_TOKEN}'
+                }
+              },
+              {
+                field: 'timeout',
+                label: '超时（毫秒）',
+                defaultValue: 3000,
+                bottomHelpMessage: '拉取该条目的超时时间，默认 3000 毫秒；超时/失败只跳过本条目',
+                component: 'InputNumber',
+                componentProps: {
+                  min: 1,
+                  step: 100
+                }
+              },
+              {
+                field: 'maxChars',
+                label: '最大字符数',
+                defaultValue: 10000,
+                bottomHelpMessage: '注入文本超过该长度时硬截断并追加截断提示，默认 10000；带优先级的截断应由服务端做',
+                component: 'InputNumber',
+                componentProps: {
+                  min: 1,
+                  step: 1000
+                }
+              },
+              {
+                field: 'when',
+                label: '注入时机',
+                defaultValue: 'turn',
+                bottomHelpMessage: 'turn=每轮注入；session=仅会话首轮注入（以 Redis 会话为准：#结束对话 或会话过期后下一条消息重新触发；重启插件不重置首轮判定）',
+                component: 'Select',
+                componentProps: {
+                  options: [
+                    { label: '每轮（turn）', value: 'turn' },
+                    { label: '会话首轮（session）', value: 'session' }
+                  ]
                 }
               }
             ]
@@ -3021,6 +3185,9 @@ export function supportGuoba() {
         configObj.groupReply = normalizeGroupReplyConfig(configObj.groupReply)
         configObj.avatarReply = normalizeAvatarReplyConfig(configObj.avatarReply)
         configObj.mcpServers = formatMcpServersForGuoba(configObj.mcpServers)
+        // 粘贴导入框是瞬时 UI 字段：恒回空串，前端保存成功后重新拉配置回填，即完成「清空」
+        configObj.entriesImport = ''
+        configObj.hookServers = formatHookServersForGuoba(configObj.hookServers)
 
         return configObj
       },
@@ -3028,7 +3195,34 @@ export function supportGuoba() {
       async setConfigData(data, { Result }) {
         const candidate = lodash.cloneDeep(Config.getConfig())
         try {
+          // 粘贴导入必须在主循环之前处理并把结果写回 data.mcpServers / data.hookServers：依赖
+          // Object.entries 的字段顺序会在面板里换位置后失效。写回的是行数组，由下面各自的分支序列化
+          let importSummary = null
+          if (`${data.entriesImport ?? ''}`.trim()) {
+            try {
+              const imported = importEntries({
+                mcpServers: Array.isArray(data.mcpServers) ? data.mcpServers : formatMcpServersForGuoba(candidate.mcpServers),
+                hookServers: Array.isArray(data.hookServers) ? data.hookServers : formatHookServersForGuoba(candidate.hookServers)
+              }, data.entriesImport)
+              // 只写回粘贴里出现的段：只贴注入条目时若照着旧配置重建服务器表，
+              // 会把用户刚删光的行复活
+              if (imported.mcpServers) {
+                data.mcpServers = imported.mcpServers
+              }
+              if (imported.hookServers) {
+                data.hookServers = imported.hookServers
+              }
+              importSummary = imported
+            } catch (err) {
+              // 导入失败即整次保存失败：静默跳过会变成「提示保存成功、其实一条没导入」
+              return Result.error(`粘贴导入失败: ${err.message}`)
+            }
+          }
           for (let [keyPath, value] of Object.entries(data)) {
+            // 瞬时输入框不落盘：它只服务上面的预扫，写进 config.json 只会留个死键
+            if (keyPath === 'entriesImport') {
+              continue
+            }
             // 处理循环任务标签删除同步
             if (keyPath === 'ScheduleTask_CronTasks_Display') {
               const remainingIds = value.map(tag => {
@@ -3045,6 +3239,13 @@ export function supportGuoba() {
                 value = stringifyMcpServersFromGuoba(value)
               } catch (err) {
                 return Result.error(`MCP 服务器配置保存失败: ${err.message}`)
+              }
+            }
+            if (keyPath === 'hookServers') {
+              try {
+                value = stringifyHookServersFromGuoba(value)
+              } catch (err) {
+                return Result.error(`上下文注入条目保存失败: ${err.message}`)
               }
             }
             // tags 下拉交回的就是数组，这里只做去空白与去重；空列表 = 不启用
@@ -3093,7 +3294,7 @@ export function supportGuoba() {
 
           // 对于 config 中对象/对象数组 的修改 Proxy 对象不会执行 set() 所以要手动保存
           Config.commit(candidate)
-          return Result.ok({}, '保存成功~')
+          return Result.ok({}, `保存成功~${formatImportSummary(importSummary)}`)
         } catch (err) {
           return Result.error(`配置保存失败：${err.message}`)
         }

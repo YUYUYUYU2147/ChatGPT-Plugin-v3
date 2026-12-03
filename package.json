@@ -58,18 +58,24 @@
     "test:avatar": "node --test --test-force-exit test/avatarReply.test.mjs test/avatarFolders.test.mjs && node --experimental-test-module-mocks --test --test-force-exit test/avatarReplyConfig.test.mjs",
     "test:group-reply": "node --experimental-test-module-mocks --test --test-force-exit test/groupReply.test.mjs test/groupReplyCore.test.mjs test/groupReplyChat.test.mjs",
     "test:memory": "node --experimental-test-module-mocks --test --test-force-exit test/memoryV2.test.js test/memoryProvider.test.js test/memoryApps.test.mjs test/atGraph.test.mjs test/atGraphAvatars.test.mjs",
-    "test:config": "node --test --test-force-exit test/configArrayMerge.test.js test/configBaseUrl.test.js test/configGroupReply.test.js test/providerConfig.test.js test/botReplyWhitelist.test.mjs",
+    "test:config": "node --test --test-force-exit test/configArrayMerge.test.js test/configBaseUrl.test.js test/configGroupReply.test.js test/providerConfig.test.js test/botReplyWhitelist.test.mjs test/entryImportSave.test.mjs",
     "test:tools": "node --test --test-force-exit test/githubTool.test.js test/opencodeWebSearchTool.test.js test/exaWebFetchTool.test.js test/parallelWebFetchTool.test.js test/tavilyTools.test.js test/webFetchTransport.test.js test/webContent.test.js test/localWebTools.test.js test/toolContext.test.js test/toolArgRedaction.test.js test/groupAdminTools.test.js test/emojiLikeTool.test.js && node test/htmlTool.check.mjs && node test/render/htmlRender.template.check.mjs && node --experimental-test-module-mocks --test --test-force-exit test/htmlToolSend.test.mjs",
     "test:render": "node test/render/mathRender.check.mjs && node test/render/mathRender.security.check.mjs",
     "test:media": "node --experimental-test-module-mocks --test --test-force-exit test/subllmMedia.test.mjs test/recognitionMedia.test.mjs test/mediaUrlGuard.test.mjs test/quotedImageVision.test.mjs test/forwardMessage.test.mjs test/processCQMessage.test.mjs",
     "test:meme": "node test/meme/run.mjs",
     "test:meme:fast": "node test/meme/run.mjs --skip-slow",
     "test:meme:mutants": "node test/meme/run.mjs --all-mutants",
-    "test:providers": "node --experimental-test-module-mocks --test --test-force-exit test/providerFallback.test.mjs test/providerMenu.test.mjs test/providerSources.test.mjs test/providerClients.test.mjs test/providerContext.test.mjs test/providerModels.test.mjs test/promptMenu.test.mjs",
+    "test:providers": "node --experimental-test-module-mocks --test --test-force-exit test/providerFallback.test.mjs test/providerMenu.test.mjs test/providerSources.test.mjs test/providerClients.test.mjs test/providerContext.test.mjs test/providerModels.test.mjs test/promptMenu.test.mjs test/geminiReplyChannel.test.mjs",
     "test:thinking": "node --test --test-force-exit test/thinking.test.mjs test/postprocessors.test.mjs && node --experimental-test-module-mocks --test --test-force-exit test/toolRoundTextForward.test.mjs",
     "test:help": "node --experimental-test-module-mocks --test --test-force-exit test/helpView.test.mjs",
     "test:emoji": "node --experimental-test-module-mocks --test --test-force-exit test/emojiUndo.test.mjs",
     "test:nuwa": "node --test --test-force-exit test/groupMemberSkill.test.mjs",
-    "check": "node test/checkSyntax.mjs && node test/pathLeak.check.mjs && node test/lint.check.mjs && npm run test:config && npm run test:help && npm run test:providers && npm run test:thinking && npm run test:emoji && npm run test:media && npm run test:group-reply && npm run test:nuwa"
+    "test:contextInjection": "node --test --test-force-exit test/contextInjection.test.mjs",
+    "test:env": "node --test --test-force-exit test/envInterpolate.test.mjs",
+    "test:mcpHeaders": "node --test --test-force-exit test/mcpHeaders.test.mjs",
+    "test:mcpToolFilter": "node --test --test-force-exit test/mcpToolFilter.test.mjs",
+    "test:entryImport": "node --test --test-force-exit test/entryImport.test.mjs",
+    "check:fast": "node test/checkSyntax.mjs && node test/pathLeak.check.mjs && node test/lint.check.mjs",
+    "check": "npm run check:fast && npm run test:contextInjection && npm run test:env && npm run test:mcpHeaders && npm run test:mcpToolFilter && npm run test:entryImport && npm run test:config && npm run test:help && npm run test:providers && npm run test:thinking && npm run test:emoji && npm run test:media && npm run test:group-reply && npm run test:nuwa"
   }
 }

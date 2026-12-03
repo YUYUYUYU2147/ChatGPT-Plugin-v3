@@ -6,9 +6,9 @@
 // 所以统一支持「优先连接、连不上再 launch」。
 //
 // 用法（连已启动的实例）：
-//   PUPPETEER_BROWSER_URL=http://127.0.0.1:9333 node test/render/xxx.check.mjs
+//   PUPPETEER_BROWSER_URL=http://127.0.0.1:9333 node test/render/<你的脚本>.check.mjs
 // 用法（自己 launch）：
-//   PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium node test/render/xxx.check.mjs
+//   PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium node test/render/<你的脚本>.check.mjs
 import fs from 'node:fs'
 import puppeteer from 'puppeteer'
 

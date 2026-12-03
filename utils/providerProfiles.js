@@ -6,7 +6,19 @@ export const PROVIDER_FIELDS = {
   api: ['apiKey', 'openAiBaseUrl', 'model', 'promptPrefixOverride', 'temperature', 'reasoningEffort', 'apiMaxToken', 'maxModelTokens', 'apiStream'],
   responses: ['responsesApiKey', 'responsesApiBaseUrl', 'responsesModel', 'responsesSystemPrompt', 'responsesTemperature', 'responsesReasoningEffort', 'responsesApiMaxToken', 'responsesMaxModelTokens', 'responsesStore', 'responsesFileSearchVectorStoreIds', 'responsesFileSearchMaxNumResults'],
   claude: ['claudeApiKey', 'claudeApiBaseUrl', 'claudeApiModel', 'claudeSystemPrompt', 'claudeApiTemperature', 'claudeApiMaxToken'],
-  gemini: ['geminiKey', 'geminiBaseUrl', 'geminiModel', 'geminiPrompt', 'gemini_temperature', 'geminiThinkingLevel', 'geminiMaxOutputTokens', 'geminiEnableGoogleSearch', 'geminiEnableCodeExecution']
+  gemini: ['geminiKey', 'geminiBaseUrl', 'geminiModel', 'geminiPrompt', 'gemini_temperature', 'geminiThinkingLevel', 'geminiMaxOutputTokens', 'geminiEnableGoogleSearch', 'geminiEnableCodeExecution', 'geminiReplyChannelMode']
+}
+const GEMINI_REPLY_CHANNEL_MODES = new Set(['off', 'meow', 'neutral'])
+const GEMINI_REPLY_CHANNEL_STYLES = new Set(['meow', 'neutral'])
+/**
+ * 三态非法值一律归 off：这条协议会完整破限并改写请求结构，坏配置必须失败到关闭一侧，
+ * 不能像风格那样回退到某个「看起来能用」的默认值把协议打开。
+ */
+export function normalizeGeminiReplyChannelMode(value) {
+  return GEMINI_REPLY_CHANNEL_MODES.has(value) ? value : 'off'
+}
+export function normalizeGeminiReplyChannelStyle(value) {
+  return GEMINI_REPLY_CHANNEL_STYLES.has(value) ? value : 'meow'
 }
 export const MODEL_FIELDS = { api: 'model', responses: 'responsesModel', claude: 'claudeApiModel', gemini: 'geminiModel' }
 export const KEY_FIELDS = { api: 'apiKey', responses: 'responsesApiKey', claude: 'claudeApiKey', gemini: 'geminiKey' }
@@ -60,6 +72,9 @@ export function normalizeProviders(config, defaults) {
       const model = MODEL_FIELDS[type]
       if (Array.isArray(row[model])) row[model] = row[model][0] || ''
       row[URL_FIELDS[type]] = String(row[URL_FIELDS[type]] ?? '').trim().replace(/\/+$/, '')
+      if (type === 'gemini') {
+        row.geminiReplyChannelMode = normalizeGeminiReplyChannelMode(row.geminiReplyChannelMode)
+      }
       return row
     })
   }

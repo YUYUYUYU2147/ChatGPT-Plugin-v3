@@ -15,7 +15,7 @@ Blocked by: 03, 04, 05
 - `apps/help.js`：日常指令表加一条（与 `#群记忆` 同组，后者也是主人专用）。
 - `AGENTS.md`：导航表补 `apps/atGraph.js`（两个指令同文件）与 `utils/groupMemberSkill*.js`。
 - `README.md`：变更记录加一行。
-- `test/toolContextAudit.{json,md}`：重新生成。
+- `test/toolContextAudit.json`、`test/toolContextAudit.md`：重新生成。
 
 ## 验收
 

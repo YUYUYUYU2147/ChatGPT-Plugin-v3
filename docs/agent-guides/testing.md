@@ -22,12 +22,12 @@
   - 历史上出现过的 `chain.test.mjs` / `chain2.test.mjs` / `chain3.test.mjs` / `chain5.test.mjs` **不属于当前测试体系，不要引用、恢复、补建或假定它们存在**（`chain5` 已于 2026-09-20 删除）。测试报告只以当前 `package.json` 的 `test:memory` 实际列出的文件为准，**不要写死用例数**，读数以当次 Node 输出为准。
   - 本测试不依赖真实 Redis、真实模型或完整 TRSS 运行环境。
 - 图谱 Redis 协议兼容专项：`node --test test/atGraph.redis.test.mjs`，需要本机 `redis-server` 与 Unix socket；测试自行启动独立临时实例，禁用持久化，不连接云崽 Redis。用于确认服务端命令兼容、倒序时间边界、过期原文和读取条数上限；不加入日常无 Redis 依赖的 `test:memory`。
-- 工具行为：`npm run test:tools`（GithubTool 行为、OpenCode 联网搜索、三个网页读取工具与其共用输出契约、传输层字节/重定向边界、工具鉴权上下文与参数脱敏、`generate_html` 与 htmlRender 模板/发送分支）。**文件清单与断言细节不在本文复述**，以 `package.json` 的 `test:tools` 为准；新增测试文件必须同时接进该脚本（`lint.check.mjs` 规则 3 会拦）。**本套件不在 `check` 里**：220+ 例、4.6s，改到工具时本地跑，不压 CI 门禁。曾把 `test/localWebTools.test.js`（私网拦截与搜索总预算，0.7s）单独接进去，又撤回了：它是**第一个 import 运行时依赖（`htmlparser2`）的测试**，导入链能否在 CI 的宿主空壳布局下跑通尚未首跑验证；要进 CI 先单独跑一次 workflow 确认，再接线。新增 `test:*` 套件要么接进 `check`，要么写进 `CHECK_EXCLUDED` 并注明用途与耗时（规则 5）；默认后者——`check` 只收每次改动都该跑的核心门禁，堆进去就会变慢、变慢就会被绕过。`test/htmlToolSend.test.mjs` 用 `mock.module` 隔离渲染与子模型，落盘写真实文件。
-- 媒体识别相关：`npm run test:media`（SubLLM 多模态载荷、按需内容识别的来源选择与失败语义、引用图的格式/体积预处理与四协议载荷、不可信媒体地址与下载字节边界；用 `mock.module` + `--experimental-test-module-mocks`）。其中内容探测依赖**宿主的 `file-type`**（宿主 `package.json` 已声明）：测试启动时探测能否 `import` 到它，缺失就把 3 条内容探测用例标为 skip（`# skipped 3`），而不是判红——本地精简安装与 CI 都走这条路。
+- 工具行为：`npm run test:tools`（GithubTool 行为、OpenCode 联网搜索、三个网页读取工具与其共用输出契约、传输层字节/重定向边界、工具鉴权上下文与参数脱敏、`generate_html` 与 htmlRender 模板/发送分支）。**文件清单与断言细节不在本文复述**，以 `package.json` 的 `test:tools` 为准；新增测试文件必须同时接进该脚本（`lint.check.mjs` 规则 3 会拦）。**本套件不在 `check` 里**：220+ 例、4.6s，改到工具时本地跑，不压门禁。曾把 `test/localWebTools.test.js`（私网拦截与搜索总预算，0.7s）单独接进去，又撤回了：它是**第一个 import 运行时依赖（`htmlparser2`）的测试**，导入链能否在宿主空壳布局下跑通尚未首跑验证；要进 `check` 先在上节的模拟宿主布局里单独跑一次确认，再接线。新增 `test:*` 套件要么接进 `check`，要么写进 `CHECK_EXCLUDED` 并注明用途与耗时（规则 5）；默认后者——`check` 只收每次改动都该跑的核心门禁，堆进去就会变慢、变慢就会被绕过。`test/htmlToolSend.test.mjs` 用 `mock.module` 隔离渲染与子模型，落盘写真实文件。
+- 媒体识别相关：`npm run test:media`（SubLLM 多模态载荷、按需内容识别的来源选择与失败语义、引用图的格式/体积预处理与四协议载荷、不可信媒体地址与下载字节边界；用 `mock.module` + `--experimental-test-module-mocks`）。其中内容探测依赖**宿主的 `file-type`**（宿主 `package.json` 已声明）：测试启动时探测能否 `import` 到它，缺失就把 3 条内容探测用例标为 skip（`# skipped 3`），而不是判红——本地精简安装就走这条路。
 - 配置系统：`npm run test:config`（`test/configArrayMerge.test.js`：加载配置时数组整体采用用户的值、嵌套对象仍按键深合并、未保存过的默认数组原地修改后能写盘；`test/configBaseUrl.test.js`：四家 provider 地址的加载、直接赋值、锅巴保存与显示一致，保留路径和空值；每次加载起一个子进程并把 cwd 指到临时目录，走真实的加载与保存代码，锅巴测试仅 mock 无关语音依赖与 Redis）。
 - 偷图与撤销：`npm run test:emoji`（`test/emojiUndo.test.mjs`：`#gpt偷图` 的提示文本进识图 prompt、回执文案、`#gpt撤销偷图` 的键匹配与删文件边界——复用记录、只清记录、记录过期、库外路径拒绝；cwd 切到临时目录，写真实文件、不碰仓库 `data/`；宿主与识图/fetch/redis 用 `mock.module` 隔离）。
 - meme 日常回归：优先 `npm run test:meme:fast`；完整慢测试 `npm run test:meme`；`npm run test:meme:mutants` **仅专项使用，不作为普通修改的完成条件**。
-- `test/` 随仓库入库，属**本地辅助验证**；CI（`.github/workflows/check.yml`）只跑 `npm run check`，套件清单以 `package.json` 的 `check` 脚本为准（本文不复述，避免与 scripts 漂移），不得把"本地全绿"等同于全面回归保障；不要求为了本地测试体系完整而扩大当前任务；测试缺失时按当前改动选择可执行的最小验证，不需要先重建整套测试环境。
+- `test/` 随仓库入库，属**本地辅助验证**；门禁只有 `npm run check` 一条（本仓不上 CI），套件清单以 `package.json` 的 `check` 脚本为准（本文不复述，避免与 scripts 漂移），不得把"本地全绿"等同于全面回归保障；不要求为了本地测试体系完整而扩大当前任务；测试缺失时按当前改动选择可执行的最小验证，不需要先重建整套测试环境。
 
 ## 测试技巧
 
@@ -35,31 +35,54 @@
 - **注入 llm 避免框架依赖**：`extractor.runExtraction` 的 `llm` 参数；SubLLM 是惰性 import（`await import('../../model/SubLLM.js')`），纯逻辑测试不会拉起框架。画像查询固定只读 V2，不再调用或注入模型。
 - 测试环境不要 import `utils/common.js`，也不要 import `client/*`（两者都会拉起 `lib/config` 等宿主重依赖；`client/*` 必须在 `mock.module()` 里替换，见 `test/mediaUrlGuard.test.mjs` 顶部）。这类依赖链会让进程在测试结束后仍不退出，所以所有 `node --test` 脚本统一带 `--test-force-exit`：它只处理「测试都跑完了但句柄没释放」，不会掩盖真的失败。
 - **期望值写在测试里，不取自被测模块**：不要用实现里的常量、映射表或同一个函数推导期望值——实现写错，测试会跟着错。`test/helpView.test.mjs` 曾拿 `HELP_GROUP_ALIASES` 当期望值，别名映射写错仍全绿；现在「卡片 → 分组」的期望表写死在测试里，与实现分开维护。
-- 风格门禁：`node test/lint.check.mjs`（随 `check`/CI 执行）。零依赖，只收「当前零存量违规」的机械规则：JSDoc 与声明同行、日志前缀禁 camelCase 单 token（`[quotedImage]` 这类改写成 `[ChatGPT][子模块]`）、`client/`/`model/` 出现 `console.log`、测试文件必须挂进 `test:*`、脚本引用的文件必须存在、仓库根不得出现 `package-lock.json`（pnpm 工作区里跑 npm 的产物）或 `.venv`（本仓无 Python）。带存量噪音的规则（日志前缀 112 处、`utils/` 的 `console.log` 48 处、行尾空格 379 处、无注释空 `catch` 24 处、未使用变量需 AST）记在脚本头部，作为日后引入 linter 的清单——先清存量再加规则，别让门禁常红。
+- **红要红得对**：新测试的首轮红应是 `ERR_MODULE_NOT_FOUND` 这类「缝不存在」；实现就位后再红，先读失败原因——断言失败要分清是测试预置错还是实现错，别默认改测试迁就实现。
+- 风格门禁：`node test/lint.check.mjs`（随 `check` 执行）。零依赖，只收「当前零存量违规」的机械规则：JSDoc 与声明同行、日志前缀禁 camelCase 单 token（`[quotedImage]` 这类改写成 `[ChatGPT][子模块]`）、`client/`/`model/` 出现 `console.log`、代码注释与 `.scratch`/`docs` markdown 里的 `docs/`、`.scratch/` 路径引用必须真实存在（`docs/adr/<编号>` 编号简称按前缀匹配，范围引用写目录路径或完整文件名，不用通配简写；「内容是否支撑断言」留给评审）、测试文件必须挂进 `test:*`、脚本引用的文件必须存在、仓库根不得出现 `package-lock.json`（pnpm 工作区里跑 npm 的产物）或 `.venv`（本仓无 Python）。带存量噪音的规则（日志前缀 112 处、`utils/` 的 `console.log` 48 处、行尾空格 379 处、无注释空 `catch` 24 处、未使用变量需 AST）记在脚本头部，作为日后引入 linter 的清单——先清存量再加规则，别让门禁常红。
+- Windows Git Bash 与客户端测试夹具约定：在 Windows Git Bash 下跑门禁统一用 `npm.cmd run check`（避免跨盘符 `npm` 找不到 `npm-cli.js`）；`BaseClient` 构造器会重置 `this.tools = []`，测试挂载工具须调用 `client.addTools([...])`；`test/fixtures/toolForwardMock.mjs` 同时暴露 `forwardCalls`（工具轮文本）与 `toolCallForwardCalls`（工具调用记录）。
 - 只需手工运行的测试（如依赖本机 redis）：不挂脚本，但首行写 `manual test: <原因>`，风格检查会豁免；否则判为「写好了却永远没人跑」。
-- `check` 的具体组成以 `package.json` 的 `check` 脚本为准（本文不复述，避免与 scripts 漂移）；CI 同样只跑 `check`，所以新增测试要挂进某个 `test:*` 脚本，该套件再挂进 `check` 才会在 CI 里执行——不挂 `check` 的专题套件仍要本地跑（`lint.check.mjs` 规则 5 要求每个 `test:*` 要么接线、要么进豁免清单）。
-- **不新造门禁脚本**：机械规则（固定语法、禁用 API、文件位置、测试挂载）加进 `test/lint.check.mjs`，行为用例加进对应 `test:*` 再挂 `check`。CI 已对 `v2` 的 push 与 PR 跑 `pnpm run check`，门禁入口只有这一个；无法可靠检测的失误不写成永远绿的脚本，记在指南里就够。
+- `check` 的具体组成以 `package.json` 的 `check` 脚本为准（本文不复述，避免与 scripts 漂移）；门禁只跑 `check`，所以新增测试要挂进某个 `test:*` 脚本，该套件再挂进 `check` 才会被执行——不挂 `check` 的专题套件仍要本地跑（`lint.check.mjs` 规则 5 要求每个 `test:*` 要么接线、要么进豁免清单）。
+- **check 链的顺序原则**：宿主无关的纯逻辑套件排在 `test:config` 之前——本机缺 Yunzai 宿主依赖时 `&&` 链从 `test:config` 起断掉，纯套件排前才能在断掉之前全绿；新增纯逻辑套件同样排在它前面，宿主相关套件排后。顺序决定断点位置，排错只是把已断的链拉得更长。
+- **不新造门禁脚本**：机械规则（固定语法、禁用 API、文件位置、测试挂载）加进 `test/lint.check.mjs`，行为用例加进对应 `test:*` 再挂 `check`。门禁入口只有 `npm run check` 这一个，本仓不上 CI、没有第二道兜底；无法可靠检测的失误不写成永远绿的脚本，记在指南里就够。
 - **mock ESM 模块依赖**：要替换模块级 import（如 `SubLLM` 的四个 provider client、工具的 `paimonFuction`）时用 `node:test` 的 `mock.module()`，注册必须在动态 `import` 目标模块之前，运行加 `--experimental-test-module-mocks`（示例见 `test/subllmMedia.test.mjs`、`test/recognitionMedia.test.mjs`）。
 - **模块新增命名导出后，同步所有测试桩**：`mock.module()` 的 `namedExports` 缺了新增导出时注册不会报错，只有真跑到该路径才以 `TypeError`/`SyntaxError` 炸出（本次就漏过两处）。`utils/toolForward.js` 的桩已集中为 `test/fixtures/toolForwardMock.mjs` 工厂——给该模块新增导出只需改工厂一处；其他模块新增导出后请 `grep -rn "mock.module" test/` 核对使用点。`utils/config.js` 的桩没有工厂，要求是：具名导出至少 `Config` 与 `providerDefaults`（`guoba.support.js` 顶部就 import 这两个），且 `Config` 自带 `getConfig`/`save`/`commit`——锅巴的保存路径走 `Config.commit(candidate)` 而不是 `save`。
 - 断言脚本（非 node:test 结构）作为"文件级"测试加入对应 npm script 即可。
 
-## 复跑 CI（模拟宿主）
+## 无宿主环境：本地模拟宿主布局
 
-改 `.github/workflows/check.yml` 或排查"本机能过、CI 挂"时，可在系统临时目录按 CI 布局复跑，推送前得到与 CI 同序的结论。步骤以 workflow 为唯一来源，这里只写增量知识：
+本仓**不上 GitHub CI**，`npm run check` 只在本地跑（原来的 `check.yml` 已删）。没有真实 Yunzai 宿主、又想在临时目录里复跑 check（比如验证新套件在"裸布局"下能不能过）时，手工补齐两件事：宿主 `lib/` 空壳与宿主提供的依赖。插件按 Yunzai 约定要放在 `<root>/plugins/chatgpt-plugin/`，代码里 `../../../lib/...` 的解析依赖这个深度。
 
-- 布局：临时目录下建 `<sim>/chatgpt-plugin/chatgpt-plugin`（用 `git archive <分支> | tar -x -C` 展开代码）、`<sim>/lib`（宿主 lib 空壳落点）、`<sim>/node_modules`（宿主依赖落点）——对应 workflow 里 `$GITHUB_WORKSPACE/../../` 的含义。
-- 顺序：插件目录内 `pnpm install --frozen-lockfile` → 照 workflow 的「补宿主 lib 空壳」造文件 → 照「补宿主提供的依赖」补包（`npm --no-save --prefix <sim> …`，不碰 manifest 与锁文件）→ `pnpm run check`。
+- 布局：临时目录 `<sim>` 下建 `<sim>/chatgpt-plugin/chatgpt-plugin`（插件根，用 `git archive <分支> | tar -x -C` 展开代码）、`<sim>/lib`（宿主 lib 空壳落点）、`<sim>/node_modules`（宿主依赖落点）——插件根的 `../../` 就是 `<sim>`。
+- 准备与执行（`SIM` 换成临时目录实际路径）：
+
+  ```sh
+  CODE=$SIM/chatgpt-plugin/chatgpt-plugin
+  mkdir -p "$CODE" && git archive <分支> | tar -x -C "$CODE"
+  # 宿主 lib 空壳：测试用 mock.module 打桩，但 Node 必须先「解析」到路径才能打桩，
+  # 解析不到就是 ERR_MODULE_NOT_FOUND。覆盖测试会解析到的模块即可。
+  mkdir -p "$SIM/lib/plugins" "$SIM/lib/common" "$SIM/lib/puppeteer" "$SIM/lib/config"
+  printf 'export default class plugin {}\n' > "$SIM/lib/plugins/plugin.js"
+  printf 'export const getBot = () => undefined\nexport const getPlatformInfo = () => ({ platform: "test" })\n' > "$SIM/lib/plugins/loader.js"
+  printf 'export const common = {}\nexport default {}\n' > "$SIM/lib/common/common.js"
+  printf 'export default class Puppeteer {}\n' > "$SIM/lib/puppeteer/puppeteer.js"
+  printf 'export default { masterQQ: [] }\n' > "$SIM/lib/config/config.js"
+  # 宿主提供的运行时依赖（生产靠 Node 从插件目录逐级向上命中宿主 node_modules）；
+  # md5 是宿主自带的替身模块，这里放等价内联实现。npm --no-save 不碰插件 manifest 与锁文件。
+  npm install --no-save --prefix "$SIM" "moment@^2.30.1" "yaml@^2.9.0"
+  mkdir -p "$SIM/node_modules/md5"
+  printf '{"name":"md5","type":"module","main":"index.js"}\n' > "$SIM/node_modules/md5/package.json"
+  printf 'import { createHash } from "node:crypto"\nexport default function md5(data) {\n  return createHash("md5").update(data).digest("hex")\n}\n' > "$SIM/node_modules/md5/index.js"
+  cd "$CODE" && pnpm install --frozen-lockfile && pnpm run check
+  ```
+
 - 判"某个空壳/依赖是否必需"：删一个候选（空壳文件或 `node_modules/<包名>`）后重跑 `pnpm run check`，失败即必需、通过即非必需。已实测：`common.js` 空壳必需、`puppeteer.js` 空壳非必需、`md5` 必需。
-- 收尾：推送后用 `gh pr checks <编号> -R <仓库> --watch` 等结果；刚推送的几秒内可能报 "no checks reported"，稍等约 10 秒再查。实验目录用完即删。
+- 内容探测用例依赖宿主的 `file-type`，这个布局里没有时会自己标 skip（`# skipped 3`），不会变红。
+- 实验目录用完即删。
 
-## 远端 PR：CI 排查与合并前验证
+## 远端 PR：合并前验证
 
-审查/合并来件 PR（fork 分支不在 origin 上）时，与上节复刻 CI 不同：这里复用本机真实的宿主与 `node_modules`，验证对象是 PR 的**合并预览**而不是 head。
+审查/合并来件 PR（fork 分支不在 origin 上）时，与上节模拟宿主不同：这里复用本机真实的宿主与 `node_modules`，验证对象是 PR 的**合并预览**而不是 head。PR 页面上不会有 check 结论，验证结论只能自己跑出来。
 
 - 取代码：`git fetch origin refs/pull/<N>/head:refs/remotes/pull/<N>`，同理取 `refs/pull/<N>/merge`（合并预览）。**验证用 merge**——分支可能落后 base：head 上的失败不一定是 PR 的问题，用 base 的测试脚本组成也会误报（对没有 `pathLeak` 的旧树跑 `pathLeak` 必假红）。
 - 不动部署树的验证配方：`git worktree add --detach <临时根>/plugins/chatgpt-plugin`（目录深度与真实布局一致——`../../../lib` 的解析依赖它）→ 建三个 junction 指向真实环境：`<临时根>/lib`、`<临时根>/node_modules`、`<临时根>/plugins/chatgpt-plugin/node_modules` → 跑**目标树自己的** `package.json` 脚本。收尾顺序：**先摘 junction，再 `git worktree remove`**（防递归删除沿链接进真实目录）。
-- fork 贡献者的运行需维护者批准：批准前 `gh pr checks` 报 "no checks reported"，但运行已存在——用 `gh run list --branch <head>` 或 `actions/runs?head_sha=<sha>` 查，`gh api -X POST repos/<owner>/<repo>/actions/runs/<id>/approve` 批准。
-- CI 一直红先怀疑快照旧：PR 早于 base 上的 workflow 修复时，运行会一直用修复前的快照（实测：重跑复用原快照；关+重开生成的新运行也未采用 base 的修复）。出路是让 head 分支带上新 workflow（作者同步 base；`update-branch` 需凭据具备 `workflow` scope，缺则 403），或合并后以 v2 的 push 运行作权威验证。
 - 闭环自证：`git rev-parse <合并提交>^{tree}` 与本地验证过的 `pull/<N>/merge` 树一致，即"本地验证的就是落地的"。
 
 ## 临时探针与真实链路

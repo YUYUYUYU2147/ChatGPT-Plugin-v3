@@ -1,6 +1,6 @@
 /**
  * 全仓语法预检：对仓库内每个 .js/.mjs 执行 `node --check`，再核对相对导入是否指向存在的文件。
- * 供 `npm run check` 与 CI 使用；跳过 node_modules、.git 与产物/平台目录。
+ * 供 `npm run check` 使用；跳过 node_modules、.git 与产物/平台目录。
  *
  * 只做 `--check` 抓不到「文件搬了目录、`../config.js` 没跟着改」：解析器不管路径能否解析，
  * 要等插件真正被载入才炸（已发生过一次：指令模块从 `utils/tools/` 搬到 `utils/` 后
@@ -89,7 +89,7 @@ for (const file of files) {
       if (path.extname(specifier) === '') continue
       const target = path.resolve(path.dirname(file), specifier)
       // 只核插件自己目录内的导入：指向宿主或兄弟插件（miao-plugin、lib/plugins）的路径
-      // 在 CI 与开发机上本来就不存在，判不了。
+      // 在开发机上本来就不存在，判不了。
       const inside = path.relative(ROOT, target)
       if (inside.startsWith('..') || path.isAbsolute(inside)) continue
       if (!existsExactCase(target)) unresolved.push({ file, specifier })

@@ -2,7 +2,7 @@
  * 全仓"路径卫生"检查：拦截会随仓库公开的本机绝对路径
  * （Windows 的 `X:\Users\<名字>\`、Unix 的 `/home/<名字>/`、`/Users/<名字>/`，
  *  以及 MSYS 盘符形态 `/[a-z]/<目录>/…`）。
- * 供 `npm run check` 与 CI 使用；扫描面比 checkSyntax 广（含 .scratch 与 .md 等文本）。
+ * 供 `npm run check` 使用；扫描面比 checkSyntax 广（含 .scratch 与 .md 等文本）。
  * 允许：占位形式（`<名字>`、`…`、`$…`、`%…%`、`{…}`）与白名单样例名：
  *   runner —— GitHub Actions 运行器路径（/home/runner/...），非个人目录
  *   turing —— SydneyAIClient 里的虚构样例路径，非真人

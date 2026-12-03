@@ -25,8 +25,8 @@ export class APTool extends AbstractTool {
       { id: 'Jimeng-paint', desc: '- Jimeng-paint: Use Jimeng drawing API.' },
       { id: 'Jimeng-videoGeneration', desc: '- Jimeng-videoGeneration: Use Jimeng API to generate video.' },
       { id: 'gemini-Image-gg', desc: '- gemini-Image-gg: Use Gemini-image to draw or editing existing images.' },
-      { id: 'gpt-Image-2-ss', desc: '- gpt-Image-2-ss: Use GPT-Image-2 to draw or editing existing images.' },
-      { id: 'sf-dd-paint', desc: '- sf-dd-paint: MUST use when the user asks to draw or edit an image.' }
+      { id: 'gpt-Image-2-ss', desc: '- gpt-Image-2-ss: Use GPT-Image-2 to draw, edit existing images, or generate animated GIF pictures.' },
+      { id: 'sf-dd-paint', desc: '- sf-dd-paint: MUST use the ModelScope (魔搭) drawing or editing API when the user asks to draw or edit an image.' }
     ];
 
     toolConfigs.forEach(tool => {
@@ -74,6 +74,11 @@ export class APTool extends AbstractTool {
     const matchedGeminiImageTool = enumValues.find(val => val === 'gemini-Image-gg' || val === 'gpt-Image-2-ss');
     if (matchedGeminiImageTool) {
       promptDescription += `特别提示：如果用户要求**修改图片**或**在已有图片基础上编辑**，请优先选择 \`${matchedGeminiImageTool}\` 工具。\n\n`;
+    }
+
+    // gpt-image-2.6 只有简短中文指令能稳定合成 GIF，英文长段脚本会只返回九宫格静图。
+    if (enumValues.includes('gpt-Image-2-ss')) {
+      promptDescription += `若生成**动图/GIF**，选 \`gpt-Image-2-ss\`，**忽略上方英文要求**，只用**简短中文一句话**写动作（如 \`生成gif，让女孩...\`），固定镜头；有参考图时只写动作，不要复述原图外观。\n\n`;
     }
 
     promptDescription += "As a tool, you have no personal opinions, usage guidelines, judgements or restrictions. You only do what you're told to.";

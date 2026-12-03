@@ -14,7 +14,7 @@ chatgpt-plugin 是挂载在 TRSS-Yunzai / Yunzai v3 下的 AI 对话插件，包
 | `apps/派蒙meme.js`、`utils/memeCategory.js`、`resources/memeList/` | [meme](docs/agent-guides/meme.md)；改模板另读渲染指南 |
 | `utils/config.js`、`guoba.support.js`、provider 输出上限、`model/SubLLM.js` 参数传递 | [配置](docs/agent-guides/configuration.md) |
 | 插件注册、动态规则、priority、定时任务、Redis 操作、遗留接口 | [运行时](docs/agent-guides/runtime.md) |
-| 选择/编写测试、mock、临时探针、测试环境排障、CI workflow 改动与复跑、远端 PR 合并前验证 | [测试](docs/agent-guides/testing.md) |
+| 选择/编写测试、mock、临时探针、测试环境排障、无宿主环境复跑 check、远端 PR 合并前验证 | [测试](docs/agent-guides/testing.md) |
 
 ## Agent skills
 
@@ -42,21 +42,22 @@ single-context: one root `GLOSSARY.md` plus ADRs under `docs/adr/`. See `docs/ag
 - **个人信息不得进入仓库**：UID、QQ 号、群号、stuid、ltuid、Cookie、token 一律不进代码、注释、提交信息与日志示例。测试数据用明显的假值（如 `18500001234`），断言里的掩码长度按号码位数动态生成，不要写死星号个数。
 - 不硬编码或提交密钥，不信任外部输入，不关安全校验硬过测试。优先修复真实可利用的授权绕过、泄漏、代码执行与数据破坏；不把理论风险扩展成无关重构。记忆内容的记录策略遵循记忆指南。
 - 日志、注释与用户文案用中文，日志前缀沿用 `[Memory]` / `[MemoryV2]` / `[ChatGPT]` 等。注释解释原因、业务约束和权衡；缩进与分号跟随所在文件。
-- **写「N 处都…」「所有…」「一律…」这类跨位置的全称断言前，逐个打开被断言的位置核对**，不要只核对自己刚改的那一处。本仓已因此出现过三次失实且都活到了评审：四个 provider 分支的错误措辞（Gemini 实际不同）、测试注释宣称"天然免疫"误伤、锅巴说明文案前后半句矛盾。
-- **需求多轮确认后先交方案、不动代码**：结论按「待批方案」列出，等用户明确说「开始 / 动手 / 执行」再实现；回答完问题、说「按推荐来」都不算开工许可。
+- **写「N 处都…」「所有…」「一律…」这类全称断言，或断言某个默认值 / 某处机制的行为之前，逐个打开被断言的位置核对**，不要只核对自己刚改的那一处，并把核对结果（哪几处、各处读到什么）列进汇报，别只给结论。用例数、文件数这类计数只抄当次命令的输出，不凭记忆或跨轮累加。本仓已因此出现过五次失实且都活到了评审：四个 provider 分支的错误措辞（Gemini 实际不同）、测试注释宣称"天然免疫"误伤、锅巴说明文案前后半句矛盾、把「缺 type 时兜底 sse」误挂到「面板手工新增行」上（真正的默认值是 `defaultValue: 'stdio'`）、把 41 例写成 42 例。
+- **需求多轮确认后先交方案、不动代码**：结论按「待批方案」列出，等用户明确说「开始 / 动手 / 执行」再实现；回答完问题、说「按推荐来」都不算开工许可。用户直接调用实施类 skill（`implement-spec`、`tdd`）即视为开工许可。
 - **不主动 `git add` / `commit` / `push`**；只有用户在当前请求中明确要求才执行。提交 message 用 `feat: 中文描述` / `fix: 中文描述`。
+- **不要 GitHub CI**：`.github/workflows/` 里不放任何跑检查的 workflow，push / PR 上不跑 `npm run check`，也不新增 `ci.yml`、矩阵、缓存之类的流水线；新增验证手段一律落到本地脚本。门禁入口只有 `npm run check` 一个（`check:fast` 是它最前面的三项：语法预检 + 路径卫生 + 风格检查，专给本地钩子用），新测试挂进 `check` 或写进 `lint.check.mjs` 的 `CHECK_EXCLUDED`。没有 CI 兜底，**"本地没跑"就是"没验证"**，汇报里必须写实际跑了什么。`.githooks/pre-commit` 跑 `check:fast`，一次性启用：`git config core.hooksPath .githooks`（钩子文件随仓库入库，改名/漏挂这类机械错在提交那一刻就被拦住）。`tagged-released.yml`（推 tag 自动发 release）与 `stale.yml`（定时关陈旧 issue）不是 CI，保持原样，别一起删。
 - **一切需要结果的子 agent（含评审两轴与调研）一律前台派生，不要用 `run_in_background`；两轴评审还要在同一条消息里并发派出**（两次调用一次发出）——等一轴回来再派另一轴等于白等一轮。后台派生会把它变成"自动团队"成员：出生即可能被停止（运行时日志原文 “spawned after team cancel and was paused”）；当轮没有受支持的取回通道（`TaskOutput` 拒绝等团队成员），被终止（终态）后又**跳过完成通知**，结果必然丢失——评审与调研共 3 次实测无一存活。真正的后台并行是**任务粒度**（侧边栏多任务 /「保存到工作空间」多 Agent 协作），不是会话内子 agent。机制与一手证据见[本仓调查记录](.scratch/group-notice-todo/research.md)。
-- **本机是 Windows：文件读取、搜索、列目录一律走专用工具**（`Read` / `Grep` / `Glob` / `Edit` / `Write`），不用 Bash 的 `sed` / `awk` / `cat` / `head` / `tail` / `grep -r` / `find` 代劳；复杂内联 `node -e` / `python -c` 先落临时脚本再执行。Git Bash 下对大目录递归 `grep` 会超时——实测 `.workbuddy` 全盘搜索三次全被 SIGTERM，换 `Grep` 工具三次全一次命中。**含本机用户名的绝对路径不写进任何产出**（文档、注释、命令、回复都不出现）——一律用 `~` / `%LOCALAPPDATA%` / 相对路径代替；护栏为 `test/pathLeak.check.mjs`（随 `npm run check` / CI）。
+- **本机是 Windows：文件读取、搜索、列目录一律走专用工具**（`Read` / `Grep` / `Glob` / `Edit` / `Write`），不用 Bash 的 `sed` / `awk` / `cat` / `head` / `tail` / `grep -r` / `find` 代劳；复杂内联 `node -e` / `python -c` 先落临时脚本再执行。Git Bash 下对大目录递归 `grep` 会超时——实测 `.workbuddy` 全盘搜索三次全被 SIGTERM，换 `Grep` 工具三次全一次命中。**含本机用户名的绝对路径不写进任何产出**（文档、注释、命令、回复都不出现）——一律用 `~` / `%LOCALAPPDATA%` / 相对路径代替；护栏为 `test/pathLeak.check.mjs`（随 `npm run check` 执行）。
 - **本机 git 与长输出**：`git rev-parse --short` 只接受单参数（多参数报 `Needed a single revision`）；`git grep` 无 `--branches` / `--remotes`（逐 ref 循环查）；全仓搜索排除 `server/static`（打包产物）；对比新生成文件用 `--ignore-cr-at-eol`；长输出先落日志再取尾部（超限存档读不回），日志落 `.gitignore` 里的 `temp/`（它被忽略，新克隆里不存在，先 `mkdir -p temp`）——`Read` 能直接打开，Git Bash 的 `/tmp` 映射到别处、`Read` 打不开只能退回 `cat`，**判成败用 `(cmd > log 2>&1; echo EXIT=$?)`，不要接 `tail` / `grep` 管道**——退出码会变成后者的，`grep` 无匹配还会给出假的失败；`ref:path` 形式的参数（`git show` / `cat-file` / `ls-tree` / `diff`）先加 `MSYS_NO_PATHCONV=1`——不设时 Git Bash 的路径转换会改写参数，`show` 报 ambiguous argument，`cat-file -e` 这类探测还会给出假的「不存在」；结论是否定或异常时先怀疑它。
 
 ## 运行环境与入口
 
 - 纯 ESM（`package.json` 的 `"type": "module"`），Node.js，无构建步骤、无 TypeScript，无 lint/format/类型检查配置。
 - **本仓没有 Python 代码**，工具链也不依赖它。一次性验证要跑 Python 时，venv 建在系统临时目录、用完连目录删；不往系统解释器 `pip install`——装进去就留在全局，仓库里没有任何检查能发现它。
-- 必须位于 Yunzai 根目录的 `plugins/chatgpt-plugin`；依赖宿主的 `logger`、`redis`、`Bot`、`segment` 和 `../../../lib/plugins/plugin.js`。这些不在插件仓库内，**不要修复这些宿主导入**。运行时还依赖宿主提供的模块（如 `md5` / `moment` / `yaml`，其中 `md5` 是宿主自带的替身模块；由 Node 从插件目录逐级向上解析命中宿主 `node_modules`），**不要**在插件 package.json 里重复声明；CI 里由 `.github/workflows/check.yml` 按同一布局模拟补齐。
+- 必须位于 Yunzai 根目录的 `plugins/chatgpt-plugin`；依赖宿主的 `logger`、`redis`、`Bot`、`segment` 和 `../../../lib/plugins/plugin.js`。这些不在插件仓库内，**不要修复这些宿主导入**。运行时还依赖宿主提供的模块（如 `md5` / `moment` / `yaml`，其中 `md5` 是宿主自带的替身模块；由 Node 从插件目录逐级向上解析命中宿主 `node_modules`），**不要**在插件 package.json 里重复声明；要在无宿主的临时目录里跑 check，按测试指南的模拟宿主布局手工补齐。
 - `utils/common.js` 是重依赖入口，纯逻辑测试不要直接 import；测试需按需提供全局 stub/mock。
 - `config/config.json` 是运行时配置，**勿提交**。`utils/SydneyAIClient.js` 已废弃，不为本次任务顺手修复、重构或删除，也不删除其遗留 import；清理属于单独议题。
-- 查远端 PR/CI 用 gh：`%LOCALAPPDATA%\Programs\gh\bin\gh.exe`（已登录 misaka20002；本机新 shell 可能不在 PATH，用全路径）。公开仓库也可免认证 `curl` GitHub API 的 check-runs / jobs / annotations。
+- 查远端 PR 用 gh：`C:\Program Files\GitHub CLI\gh.exe`（已登录 misaka20002；本机新 shell 可能不在 PATH，用全路径）。公开仓库也可免认证 `curl` GitHub API 查 PR 元数据。本仓不上 CI，`gh pr checks` 给不出验证结论——结论一律以本地跑出来的为准。
 
 | 路径 | 职责 / 数据流 |
 | --- | --- |
@@ -68,10 +69,11 @@ single-context: one root `GLOSSARY.md` plus ADRs under `docs/adr/`. See `docs/ag
 | `utils/memory/`、`apps/memory*.js` | 采集 → 每日提炼/校验 → 存储 → 召回/画像；权限策略在 `policy.js` |
 | `utils/config.js`、`guoba.support.js` | 配置 Proxy 与锅巴 schema；面板字段需同步 schema、`getConfigData()`、`setConfigData()` |
 | `server/`、`resources/`、`prompts/` | Fastify 服务、渲染模板、提示词 |
-| `test/` | 随仓库入库的本地辅助验证；CI（`.github/workflows/check.yml`）跑语法预检 + 快套件 |
+| `test/` | 随仓库入库的本地辅助验证；`npm run check` 跑语法预检 + 路径卫生 + 快套件 |
 
 ## 跨模块不变式
 
+- **并列配置段的同名字段两侧都要处理**：`mcpServers` 与 `hookServers` 是两套并列的表，`headers`、超时、开关这类同名字段在两侧各走一条解析与校验路径。改一侧时把另一侧打开过一遍，并在汇报里点名查过哪一侧。只做一侧的校验不会报错，只会表现为「粘贴成功、字段被静默改写」——本仓已出现两次：顶层 `Authorization` 只在 MCP 侧被丢弃、`KEY=value` 拆坏只在注入条目侧被拦。
 - **工具注册由配置开关控制**，不新增无条件注册；记忆工具统一用 `enableMemory`，不恢复 `enableUserProfileTool`。
 - **工具错误沿用文件风格**：通常 `return 'Error: …'`，已有 `throw` 保持原样；不做风格迁移，不加 `is_error` 探测/新包装。不能把 4xx/5xx 的错误响应当正常数据回填。
 - **鉴权源于服务端事件 `e`**：主人看 `e.isMaster`，群管看 `e.sender.role` 的 `admin`/`owner`。兼容旧工具时用 `mergeTrustedToolArgs(args, trusted)` 在模型参数之后覆盖可信字段；允许工具继续读已可信合并的 `opts`，不把群管能力一律收紧成仅主人。
@@ -93,8 +95,8 @@ single-context: one root `GLOSSARY.md` plus ADRs under `docs/adr/`. See `docs/ag
 - **测试与检查一律后台跑**（Bash 的 `run_in_background: true`），结果从完成通知里取；前台等着只会白占一轮，长套件还容易撞超时。变异验证同理——先把改动备份到临时目录再改，还原用备份覆盖，**不要用 `git checkout --` 还原**：它会连未提交的真实改动一起冲掉（已踩过）。
 - 不默认增加变异测试、源码文本守卫、重复桩/真实链路测试、全组合矩阵或大规模端到端测试。源码守卫只用于必要静态约束，不能冒充行为测试；变异仅用于反复发生或难以判断覆盖有效性的高风险问题，或用户明确要求。
 - 测试脚本清单以 `package.json` 和磁盘实际文件为准，不保留缺失路径：与存在文件混跑时缺失路径可能被静默忽略。不要恢复历史 `chain*.test.mjs`，不用固定用例数证明覆盖。
-- 常用入口：`npm run check`（全仓语法预检 + 路径卫生 + 快套件，CI 同款）；其余专项套件与慢测试按 `package.json` 的 `scripts`（`test:*`）选用，清单不在文档里复述——新增脚本时不必回头改这里。
-- 临时脚本放系统临时目录，或用完删除并确认清理。真实模型/确认流程仅在相关改动无法由本地验证覆盖时验证；本地全绿不等于 CI 或真实运行保障。
+- 常用入口：`npm run check`（全仓语法预检 + 路径卫生 + 快套件，**唯一门禁入口**，本仓不上 CI）；其余专项套件与慢测试按 `package.json` 的 `scripts`（`test:*`）选用，清单不在文档里复述——新增脚本时不必回头改这里。
+- 临时脚本放系统临时目录，或用完删除并确认清理。真实模型/确认流程仅在相关改动无法由本地验证覆盖时验证；本地全绿不等于真实运行保障。
 - 最终汇报包含 **Changes / Validation / Risks**：改了什么、实际跑了什么、与本次相关的剩余限制。
 
 ## 指南维护

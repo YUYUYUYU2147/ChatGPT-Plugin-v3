@@ -1,7 +1,7 @@
 /**
- * 群公告 / 群待办工具测试（GetGroupNoticeTool、GroupTodoTool）
+ * 群公告 / 群待办 / 踢人工具测试（GetGroupNoticeTool、GroupTodoTool、KickOutTool）
  *
- * 覆盖点：
+ * 群公告 / 群待办覆盖点：
  *  1. 访问控制分两档：`GetGroupNoticeTool` 是只读公开信息，群内**全员可用**（普通群成员也能读）；
  *     `GroupTodoTool` 会在群内产生公开可见效果，保持主人 / 群管档，普通成员被拒且不得调用群接口。
  *     两者仍各自自查一遍：执行侧只认当轮广告的 `funcMap`，但那条边界依赖注册条件，自查是纵深防御；
@@ -28,6 +28,8 @@ if (!globalThis.logger) {
 
 const { GetGroupNoticeTool } = await import('../utils/tools/GetGroupNoticeTool.js')
 const { GroupTodoTool } = await import('../utils/tools/GroupTodoTool.js')
+const { KickOutTool } = await import('../utils/tools/KickOutTool.js')
+const { mergeTrustedToolArgs } = await import('../utils/tools/AbstractTool.js')
 
 /* ================= 测试桩 ================= */
 
@@ -295,5 +297,85 @@ describe('message 还原：两个工具共用同一套形态容错', () => {
     const result = await new GroupTodoTool().func({ action: 'list' }, e)
     // 落进 JSON 兜底时正文会被二次转义成 "text":"{\"text\":…}"，这里断言没有二次转义
     assert.match(result, /"text":"记得交周报"/)
+  })
+})
+
+/* ================= 踢人：可信事件与目标群 ================= */
+
+describe('KickOutTool：主人授权与群管同群校验', () => {
+  function makeKickEvent(who = {}) {
+    const { e, group, calls } = makeGroupEvent(who)
+    group.kickMember = async qq => { calls.push(['kickMember', qq]) }
+    e.bot = {
+      pickGroup: async id => { calls.push(['pickGroup', id]); return group }
+    }
+    return { e, group, calls }
+  }
+
+  // 沿用执行器的公开可信合并接口，不把模型参数当作身份来源。
+  function executeKick(modelArgs, e) {
+    return new KickOutTool().func(mergeTrustedToolArgs(modelArgs, {
+      isAdmin: ['admin', 'owner'].includes(e.sender.role),
+      sender: e.sender.user_id
+    }), e)
+  }
+
+  test('可信主人即使是普通群成员，也能踢出目标群的其他成员', async () => {
+    const { e, calls } = makeKickEvent({ role: 'member', isMaster: true })
+    const result = await executeKick({ qq: '88888', groupId: '20002' }, e)
+    assert.equal(result, 'the user 88888 has been kicked out from group 20002')
+    assert.deepEqual(calls, [['pickGroup', 20002], ['kickMember', 88888]])
+  })
+
+  test('本群 admin / owner 不能凭本群身份踢出其他群的成员', async () => {
+    for (const role of ['admin', 'owner']) {
+      const { e, calls } = makeKickEvent({ role })
+      const result = await executeKick({ qq: '88888', groupId: '20002' }, e)
+      assert.equal(result, 'the user is not admin, he cannot kickout other people. he should be punished')
+      assert.deepEqual(calls, [], role + ' 跨群被拒时不得调用平台接口')
+    }
+  })
+
+  test('可信 admin / owner 可以踢出同群其他成员，群号字符串与数字兼容', async () => {
+    for (const role of ['admin', 'owner']) {
+      const { e, calls } = makeKickEvent({ role })
+      const result = await executeKick({ qq: '88888', groupId: '20001' }, e)
+      assert.equal(result, 'the user 88888 has been kicked out from group 20001')
+      assert.deepEqual(calls, [['pickGroup', 20001], ['kickMember', 88888]])
+    }
+  })
+
+  test('普通成员不能踢出其他成员，也不得调用平台接口', async () => {
+    const { e, calls } = makeKickEvent({ role: 'member' })
+    const result = await executeKick({ qq: '88888', groupId: '20001' }, e)
+    assert.equal(result, 'the user is not admin, he cannot kickout other people. he should be punished')
+    assert.deepEqual(calls, [])
+  })
+
+  test('模型伪造主人 / 群管 / 发送者字段不能覆盖可信身份或冒充自罚', async () => {
+    const { e, calls } = makeKickEvent({ role: 'member' })
+    const forged = {
+      qq: '88888', groupId: '20001', isPunish: 'true',
+      isMaster: true, isAdmin: true, sender: '88888', role: 'owner'
+    }
+    const result = await executeKick(forged, e)
+    assert.equal(result, 'the user is not admin, he cannot kickout other people. he should be punished')
+    assert.deepEqual(calls, [])
+  })
+
+  test('普通成员对可信发送者本人的自罚例外保留，不新增同群限制', async () => {
+    const { e, calls } = makeKickEvent({ role: 'member' })
+    const result = await executeKick({ qq: '10001', groupId: '20002', isPunish: 'true' }, e)
+    assert.equal(result, 'the user 10001 has been kicked out from group 20002 as punishment because of his 不正当行为')
+    assert.deepEqual(calls, [['pickGroup', 20002], ['kickMember', 10001]])
+  })
+
+  test('机器人平台踢人权限不足时保留异常，不返回假成功', async () => {
+    const { e, group } = makeKickEvent({ role: 'member', isMaster: true })
+    group.kickMember = async () => { throw new Error('机器人缺少踢人权限') }
+    await assert.rejects(
+      executeKick({ qq: '88888', groupId: '20001' }, e),
+      /机器人缺少踢人权限/
+    )
   })
 })

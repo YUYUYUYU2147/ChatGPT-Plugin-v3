@@ -42,7 +42,7 @@ const YUNZAI_ROOT = path.resolve(HERE, '../../../..')
 const TEMPLATE = path.join(PLUGIN_DIR, 'resources/mathRender/index.html')
 const RES_DIR = path.join(PLUGIN_DIR, 'resources')
 
-// 探针图片现场生成（不复用 test/render/fixtures/wide.png：那个 fixture 在当前检出里并不存在，
+// 探针图片现场生成（不复用 fixtures/wide.png：那个 fixture 在当前检出里并不存在，
 // 既有套件因此一直在跳过图片用例）。用真图才能量 naturalWidth，从而证明"主人路径下图片确实加载成功"。
 const PROBE_PNG = await sharp({
   create: { width: 16, height: 16, channels: 4, background: { r: 220, g: 40, b: 60, alpha: 1 } },

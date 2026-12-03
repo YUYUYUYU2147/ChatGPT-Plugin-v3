@@ -1,5 +1,5 @@
-import { resolveProvider, providerConfig } from '../utils/providers.js'
-import { PROMPT_FIELDS, KEY_FIELDS, providerLabel, connectionVersion } from '../utils/providerProfiles.js'
+import { resolveProvider, providerConfig, providerConversationKey } from '../utils/providers.js'
+import { PROMPT_FIELDS, KEY_FIELDS, providerLabel, connectionVersion, normalizeGeminiReplyChannelMode } from '../utils/providerProfiles.js'
 import { createAttemptHistory, runProviderFallback } from '../utils/providerFallback.js'
 import {
   Config
@@ -22,6 +22,8 @@ import { APTool } from '../utils/tools/APTool.js'
 import { mergeTrustedToolArgs } from '../utils/tools/AbstractTool.js'
 import { ClaudeAPIClient } from '../client/ClaudeAPIClient.js'
 import { getMessageById, upsertMessage } from '../utils/history.js'
+import { getContextInjection, withContextInjection } from '../utils/contextInjection.js'
+import { shouldUseGeminiReplyChannel } from '../utils/geminiReplyChannel.js'
 import { v4 as uuid } from 'uuid'
 import fetch from 'node-fetch'
 import { CustomGoogleGeminiClient } from '../client/CustomGoogleGeminiClient.js'
@@ -59,7 +61,7 @@ import { getEnabledHostedBuiltinTools } from '../utils/hostedTools.js'
 import { newFetch } from '../utils/proxy.js'
 import Keyv from 'keyv'
 import crypto from 'crypto'
-import { loadQuotedImages, appendMediaFailureHint, resolveTurnSystem } from '../utils/quotedImage.js'
+import { loadQuotedImages, resolveTurnSystem } from '../utils/quotedImage.js'
 import { buildOpenAIContent, buildResponsesInput } from '../utils/visionPayload.js'
 import { sendToolCallForwardMsg, sendToolRoundTextForwardMsg } from '../utils/toolForward.js'
 import { normalizeModelText } from '../utils/thinking.js'
@@ -109,28 +111,41 @@ export const roleMap = {
 
 const defaultPropmtPrefix = ', a large language model trained by OpenAI. You answer as concisely as possible for each response (e.g. don’t be verbose). It is very important that you answer as concisely as possible, so please remember this. If you are generating a list, do not have too many items. Keep the number of items short.'
 
-const groupAutoReplyPrompt = '【群聊自主回复】\n本次回复由群聊自主回复触发，不代表群友正在与你对话。请结合群聊历史、@和引用，判断待回复消息是对谁说的；对象不明时，不要默认是你。若消息是对他人说的，可以第三方身份自然参与，但不要冒认他人的身份、发言或行为。不要输出判断过程。'
+const groupAutoReplyPrompt = `【群聊自主回复】
+本次不是答题，而是群里的插话：下面这条消息不是发给你的，没有 @ 你，没有人问你，也没有人在等你的回答，它只是群里刚出现、值得接一句的话。
+- 把它当你开口的由头，不要当问题回答。不要解释自己知不知道、玩没玩过、在不在场；不要为被讨论的人或事物辩解、澄清、下结论。
+- 不要复述原话，也不要用「你说得对／你说错了」这类对着它表态的句式；直接说自己的看法。
+- 不要用「你」去承接这句话，要指代时用「你们」「大家」。引用只是标出你在接哪一句，不代表对方在跟你说话。
+- 像普通群友插话：可以说自己的看法、喜好、吐槽、联想，也可以顺着话题向群里抛一句问题；一到两句，别写成解答。
+- 拿不准是谁在跟谁说话时，当作旁听到的闲聊。如果消息里明确叫了你的名字，才按正常对话回应。不要提到这条说明，也不要输出判断过程。`
+
+// 自主回复时被选中的消息只是群友之间的发言，不能沿用「现在问你的人就是 TA」的措辞：
+// 它比末尾的插话说明更早、更像事实，模型会直接回到回答这条消息。
+const groupAutoReplyContextTip = '下面是你所在群的公开聊天记录，只用来理解大家在聊什么；记录里的人在互相说话，不是在跟你说话。'
+
+function groupRecipientHint(name, qq, options = {}) {
+  const hint = options.groupAutoReply
+    ? `Attention, you are currently in a qq group. The latest message is from ${name}(${qq}), and it is not necessarily addressed to you.`
+    : 'Attention, you are currently chatting in a qq group, then one who asks you now is' + `${name}(${qq})。`
+  return `${hint} Use this QQ number only to identify the speaker. Never output it in your reply.`
+}
+
+function getDefaultToolGroupId(e) {
+  const groupId = e?.group_id
+  if (groupId != null && String(groupId)) return String(groupId)
+  const senderId = e?.sender?.user_id
+  return senderId == null ? '' : String(senderId)
+}
+
+function groupContextTipFor(tip, options = {}) {
+  return options.groupAutoReply ? groupAutoReplyContextTip : tip
+}
 
 function appendGroupAutoReplyPrompt(system, opt) {
   return opt.groupAutoReply ? `${system}\n${groupAutoReplyPrompt}` : system
 }
 
-function getRetryGroupContextLengths(baseLength = 0) {
-  if (!Number.isFinite(baseLength) || baseLength <= 0) {
-    return [0]
-  }
-
-  const fallbackLengths = [
-    Math.floor(baseLength * 0.75),
-    Math.floor(baseLength * 0.5),
-    Math.floor(baseLength * 0.25),
-    0
-  ]
-
-  return [...new Set(fallbackLengths.filter(length => length >= 0 && length < baseLength))]
-}
-
-async function handleSystem(e, system, settings) {
+async function handleSystem(e, system, settings, options = {}) {
   if (settings.enableGroupContext) {
     try {
       let opt = {}
@@ -153,8 +168,8 @@ async function handleSystem(e, system, settings) {
       const defaultBotName = 'ChatGPT'
       const groupContextTip = Config.groupContextTip
       system = system.replaceAll(namePlaceholder, opt.botName || defaultBotName) +
-        ((opt.groupId) ? groupContextTip : '')
-      system += 'Attention, you are currently chatting in a qq group, then one who asks you now is' + `${opt.nickname}(${opt.qq})。`
+        ((opt.groupId) ? groupContextTipFor(groupContextTip, options) : '')
+      system += groupRecipientHint(opt.nickname, opt.qq, options)
       system += `the group name is ${opt.groupName}, group id is ${opt.groupId}。`
       if (opt.botName) {
         system += `Your nickname is ${opt.botName} in the group,`
@@ -266,6 +281,7 @@ class Core {
       const request = async (...args) => {
         const url = new URL(args[0])
         if (!['http:', 'https:'].includes(url.protocol)) throw new Error('模型提供商地址需要使用 http 或 https')
+        opt.onAnswerRequest?.()
         state.requested = true
         return newFetch(...args)
       }
@@ -279,6 +295,25 @@ class Core {
 
   async sendWithProvider(prompt, conversation, use, e, opt, Config) {
     const { getMessageById, upsertMessage } = opt.history
+
+    /**
+     * 上下文超限后清空当前会话。key 必须与 apps/chat.js 落盘时同一套算法
+     * （V2 + 通道 id + 连接版本 + scope）：旧格式 `CHATGPT:CONVERSATIONS:<uin>`
+     * 早已无人写入，删它等于没删，下一轮会继续撞同一堵墙。
+     *
+     * 这里的 Config 是 providerConfig 的合并结果（全局配置 + 通道行），
+     * 因此 providerConversationKey 能取到通道 id，也能取到 groupMerge。
+     */
+    const clearOverflowConversation = async () => {
+      const scope = e.isGroup && Config.groupMerge ? String(e.group_id) : e.sender.user_id
+      try {
+        await redis.del(providerConversationKey(Config, scope))
+        await redis.del(`CHATGPT:WRONG_EMOTION:${e.sender.user_id}`)
+      } catch (err) {
+        // 清理失败不能顶掉原始超限错误：后面仍要告知用户并结束本次对话
+        logger.warn('[ChatGPT] 上下文超限后清理会话失败', err)
+      }
+    }
 
     opt = {
       enableSmart: Config.smartMode,
@@ -385,9 +420,8 @@ class Core {
           let botName = e.isGroup ? (e.group.pickMember(getUin(e)).card || e.group.pickMember(getUin(e)).nickname) : e.bot.nickname
 
           system = system.replaceAll(namePlaceholder, botName || defaultBotName) +
-            ((opt.settings.enableGroupContext && e.group_id) ? groupContextTip : '')
-          system += 'Attention, you are currently chatting in a qq group, then one who asks you now is' + `${e.sender.card || e.sender.nickname}(${e.sender.user_id}).`
-          system += 'Use that QQ number to recognize who you are talking to. Never output it in your reply.'
+            ((opt.settings.enableGroupContext && e.group_id) ? groupContextTipFor(groupContextTip, opt) : '')
+          system += groupRecipientHint(e.sender.card || e.sender.nickname, e.sender.user_id, opt)
           system += `the group name is ${e.group.name || e.group_name}, group id is ${e.group_id}.`
           system += `Your nickname is ${botName} in the group,`
           if (chats) {
@@ -403,7 +437,9 @@ class Core {
         option.system = system
         const quoted = await collectQuotedImages(e, opt.prepared)
         applyQuotedMedias(option, quoted.medias)
-        // 缓存只存基础 system；提示按本次尝试单独追加（prepared 跨主备复用）
+        // 上下文注入：文本记忆在 prepared 上，一轮只拉取一次（docs/adr/0016）
+        option.system = await withContextInjection(opt.prepared, Config, option.system, conversation)
+        // 缓存存基础 system（含上下文注入文本）；提示按本次尝试单独追加（prepared 跨主备复用）
         option.system = appendGroupAutoReplyPrompt(resolveTurnSystem(opt.prepared, option.system, quoted.failed > 0), opt)
         return await client.sendMessage(promptForClaude, option)
       }
@@ -418,6 +454,8 @@ class Core {
         providerName: opt.providerName,
         debug: Config.debug
       })
+      // 面板上的三态在边界派生成客户端既有的「开关 + 风格」请求契约，协议引擎不感知三态
+      const replyChannelMode = normalizeGeminiReplyChannelMode(Config.geminiReplyChannelMode)
       let option = {
         stream: false,
         onProgress: (data) => {
@@ -430,7 +468,9 @@ class Core {
         search: !opt.disableTools && Config.geminiEnableGoogleSearch, // Gemini 原生搜索，开启后无法使用智能模式，默认关闭
         codeExecution: !opt.disableTools && Config.geminiEnableCodeExecution, // Gemini 原生代码执行，开启后无法使用智能模式，默认关闭
         paimon_globalInnerOs: Config.paimon_globalInnerOs,
-        thinkingLevel: Config.geminiThinkingLevel || ''
+        thinkingLevel: Config.geminiThinkingLevel || '',
+        geminiReplyChannel: !opt.disableTools && replyChannelMode !== 'off',
+        geminiReplyChannelStyle: replyChannelMode === 'neutral' ? 'neutral' : 'meow'
       }
 
       // 记录点: opt.medias —— 引用图统一走 quotedImage
@@ -456,8 +496,8 @@ class Core {
         const groupContextTip = Config.groupContextTip
         let botName = e.isGroup ? (e.group.pickMember(getUin(e)).card || e.group.pickMember(getUin(e)).nickname) : e.bot.nickname
         system = system.replaceAll(namePlaceholder, botName || defaultBotName) +
-          ((opt.settings.enableGroupContext && e.group_id) ? groupContextTip : '')
-        system += 'Attention, you are currently chatting in a qq group, then one who asks you now is' + `${e.sender.card || e.sender.nickname}(${e.sender.user_id}).`
+          ((opt.settings.enableGroupContext && e.group_id) ? groupContextTipFor(groupContextTip, opt) : '')
+        system += groupRecipientHint(e.sender.card || e.sender.nickname, e.sender.user_id, opt)
         system += `the group name is ${e.group.name || e.group_name}, group id is ${e.group_id}.`
         system += `Your nickname is ${botName} in the group,`
         if (chats) {
@@ -492,7 +532,17 @@ class Core {
       option.sf_markdownPic = Config.sf_markdownPic
       option.auto_makeForwardMsg = Config.auto_makeForwardMsg
 
-      option.system = appendGroupAutoReplyPrompt(resolveTurnSystem(opt.prepared, option.system, quotedFailed), opt)
+      // 缓存只保留基础静态 system（不含上下文注入与引用图失败提示），
+      // 防止主备提供商开/关回复通道协议不一致时经由 prepared.system 串用或漏掉注入内容。
+      const baseSystem = resolveTurnSystem(opt.prepared, option.system, false)
+      let turnSystem = baseSystem
+      if (shouldUseGeminiReplyChannel(option)) {
+        const contextInjection = await getContextInjection(opt.prepared, Config, conversation)
+        if (contextInjection) option.contextInjection = contextInjection
+      } else {
+        turnSystem = await withContextInjection(opt.prepared, Config, baseSystem, conversation)
+      }
+      option.system = appendGroupAutoReplyPrompt(resolveTurnSystem(opt.prepared, turnSystem, quotedFailed, { useCache: false }), opt)
       return await client.sendMessage(prompt, option)
     } else if (use === 'responses') { // OpenAI Responses API ##############################
       const completionParams = {}
@@ -502,13 +552,11 @@ class Core {
 
       let extraSystemMessage = ''
       let quotedFailed = false
-      const buildResponsesInstructions = async (groupContextLength = Config.groupContextLength) => {
-        let instructions = await handleSystem(e, opt.system.responses || Config.responsesSystemPrompt, {
-          ...opt.settings,
-          groupContextLength
-        })
+      const buildResponsesInstructions = async () => {
+        let instructions = await handleSystem(e, opt.system.responses || Config.responsesSystemPrompt, opt.settings, opt)
         instructions = mergeSystemPrompt(instructions, e, { replyTimestamps: conversation.replyTimestamps })
         if (extraSystemMessage) instructions += extraSystemMessage
+        instructions = await withContextInjection(opt.prepared, Config, instructions, conversation)
         return appendGroupAutoReplyPrompt(instructions, opt)
       }
 
@@ -573,25 +621,11 @@ class Core {
         ? [...initialInput]
         : [{ role: 'user', content: initialInput }]
 
-      const sendResponsesWithContextFallback = async (input, sendOptions) => {
-        const retryLengths = !opt.allowFallback && opt.settings.enableGroupContext
-          ? getRetryGroupContextLengths(Config.groupContextLength)
-          : []
-        for (let i = 0; i <= retryLengths.length; i++) {
-          try {
-            const result = await client.sendMessage(input, sendOptions)
-            // 官网已执行的内置工具同样不能随整轮重试重复执行。
-            if (result.responseOutput?.some(item => item.type !== 'function_call' && item.type?.endsWith('_call'))) opt.onToolStart()
-            return result
-          } catch (err) {
-            const isContextExceeded = err.message?.includes('context_length_exceeded')
-            if (!isContextExceeded || i >= retryLengths.length) throw err
-            const nextGroupContextLength = retryLengths[i]
-            logger.warn(`[chatgpt][Responses] 上下文超限，压缩群聊记录后重试，groupContextLength=${nextGroupContextLength}`)
-            const rebuilt = await buildResponsesInstructions(nextGroupContextLength)
-            sendOptions.instructions = quotedFailed ? appendMediaFailureHint(rebuilt) : rebuilt
-          }
-        }
+      const sendResponses = async (input, sendOptions) => {
+        const result = await client.sendMessage(input, sendOptions)
+        // 官网已执行的内置工具要提前记账，否则外层会当成「本轮没调工具」再跑一遍。
+        if (result.responseOutput?.some(item => item.type !== 'function_call' && item.type?.endsWith('_call'))) opt.onToolStart()
+        return result
       }
 
       const sendOptions = {
@@ -603,7 +637,7 @@ class Core {
       }
 
       try {
-        let msg = await sendResponsesWithContextFallback(initialInput, sendOptions)
+        let msg = await sendResponses(initialInput, sendOptions)
         let toolRoundCount = 0
         /** 工具轮思考（含被重归类的独白），跨轮累积后并入最终 thinking_text */
         let toolRoundThinking = ''
@@ -635,10 +669,10 @@ class Core {
 
           if (Config.responsesStore) {
             sendOptions.previousResponseId = msg.id
-            msg = await sendResponsesWithContextFallback(toolResults, sendOptions)
+            msg = await sendResponses(toolResults, sendOptions)
           } else {
             statelessToolInput.push(...msg.responseOutput, ...toolResults)
-            msg = await sendResponsesWithContextFallback(statelessToolInput, sendOptions)
+            msg = await sendResponses(statelessToolInput, sendOptions)
           }
         }
 
@@ -654,6 +688,7 @@ class Core {
       } catch (err) {
         if (!opt.allowFallback && err.message?.includes('context_length_exceeded')) {
           logger.warn(err)
+          await clearOverflowConversation()
           await this.reply('字数超限啦，将为您自动结束本次对话。')
           return null
         }
@@ -677,18 +712,16 @@ class Core {
       // let system = promptPrefix
       let extraSystemMessage = ''
       let quotedFailed = false
-      const buildOpenAISystem = async (groupContextLength = Config.groupContextLength) => {
-        let system = await handleSystem(e, promptPrefix, {
-          ...opt.settings,
-          groupContextLength
-        })
+      const buildOpenAISystem = async () => {
+        let system = await handleSystem(e, promptPrefix, opt.settings, opt)
         system = mergeSystemPrompt(system, e, { replyTimestamps: conversation.replyTimestamps })
         if (extraSystemMessage) {
           system += extraSystemMessage
         }
+        system = await withContextInjection(opt.prepared, Config, system, conversation)
         return appendGroupAutoReplyPrompt(system, opt)
       }
-      // 引用图先取：失败提示按每次尝试单独追加（缓存只存基础 system）
+      // 引用图先取：失败提示按每次尝试单独追加（缓存存基础 system，含上下文注入文本）
       const quoted = await collectQuotedImages(e, opt.prepared)
       const quotedMedias = quoted.medias
       quotedFailed = quoted.failed > 0
@@ -733,28 +766,9 @@ class Core {
       // Chat Completions 的图片走 messageContent（buildOpenAIContent），option 上没有 medias 字段
 
       /** 定义OpenAI格式请求 */
-      const sendOpenAIWithContextFallback = async (messageContent, sendOption) => {
-        const retryLengths = !opt.allowFallback && opt.settings.enableGroupContext
-          ? getRetryGroupContextLengths(Config.groupContextLength)
-          : []
-
-        for (let i = 0; i <= retryLengths.length; i++) {
-          try {
-            // logger.mark(`messageContent:\n` + JSON.stringify(messageContent, null, 2))
-            // logger.mark(`sendOption:\n` + JSON.stringify(sendOption, null, 2))
-            // 第 0 次走缓存；压缩重试后的 system 是本次特意重建的，必须绕过缓存
-            sendOption.systemMessage = resolveTurnSystem(opt.prepared, sendOption.systemMessage, quotedFailed, { useCache: i === 0 })
-            return await this.chatGPTApi.sendMessage(messageContent, sendOption)
-          } catch (err) {
-            const isContextExceeded = err.message?.indexOf('context_length_exceeded') > 0
-            if (!isContextExceeded || i >= retryLengths.length) {
-              throw err
-            }
-            const nextGroupContextLength = retryLengths[i]
-            logger.warn(`[chatgpt] 上下文超限，压缩群聊记录后重试，groupContextLength=${nextGroupContextLength}。若频繁出现，请检查锅巴中的“回复内容最大Token数(apiMaxToken)”与“模型总上下文Token数(maxModelTokens)”配置是否过紧。`)
-            sendOption.systemMessage = await buildOpenAISystem(nextGroupContextLength)
-          }
-        }
+      const sendOpenAI = async (messageContent, sendOption) => {
+        sendOption.systemMessage = resolveTurnSystem(opt.prepared, sendOption.systemMessage, quotedFailed, { useCache: true })
+        return await this.chatGPTApi.sendMessage(messageContent, sendOption)
       }
 
       if (opt.enableSmart) {
@@ -795,7 +809,7 @@ class Core {
             ? buildOpenAIContent(prompt || '请描述这张图片', quotedMedias)
             : prompt;
 
-          msg = await sendOpenAIWithContextFallback(messageContent, option)
+          msg = await sendOpenAI(messageContent, option)
 
           // 本轮用户消息的 id 只在这里可靠：进入工具轮后 msg.parentMessageId 已经是 tool 消息。
           // 只在本轮真的带了引用图时才记录，普通路径不带这个字段。
@@ -873,22 +887,23 @@ class Core {
               logger.info(`[Chatgpt][API][工具调用][${name}]: ${JSON.stringify(args)}`)
               const toolArgsForForward = redactArgsForLog(name, args)
 
-              if (!args.groupId) {
-                args.groupId = e.group_id + '' || e.sender.user_id + ''
-              }
-              try {
-                parseInt(args.groupId)
-              } catch (err) {
-                args.groupId = e.group_id + '' || e.sender.user_id + ''
-              }
-
               let functionResult = ''
               try {
-                if (funcMap[name.trim()]) {
-                  functionResult = await funcMap[name.trim()].exec.bind(this)(mergeTrustedToolArgs(args, {
-                    isAdmin,
-                    sender
-                  }), e)
+                const entry = funcMap[name.trim()]
+                if (entry) {
+                  let execArgs
+                  if (entry.tool?.isMcpTool) {
+                    execArgs = Object.assign({}, args)
+                  } else {
+                    if (!/^\d+$/.test(String(args.groupId ?? ''))) {
+                      args.groupId = getDefaultToolGroupId(e)
+                    }
+                    execArgs = mergeTrustedToolArgs(args, {
+                      isAdmin,
+                      sender
+                    })
+                  }
+                  functionResult = await entry.exec.bind(this)(execArgs, e)
                   logger.info(`[Chatgpt][API][工具返回][${name}]: ${JSON.stringify(functionResult)}`)
                 } else {
                   functionResult = `Function ${name} not found.`
@@ -939,7 +954,7 @@ class Core {
             await common.sleep(300)
 
             // 将所有并行工具的结果一次性POST回给API，进入下一轮
-            msg = await sendOpenAIWithContextFallback(null, option)
+            msg = await sendOpenAI(null, option)
 
             if (Config.debug)
               logger.info(JSON.stringify(msg, null, 2))
@@ -955,10 +970,9 @@ class Core {
             upsertMessage(msg).catch(err => logger.warn('[chatgpt] 清理存储中的工具调用记录失败', err))
           }
         } catch (err) {
-          if (!opt.allowFallback && err.message?.indexOf('context_length_exceeded') > 0) {
+          if (!opt.allowFallback && err.message?.includes('context_length_exceeded')) {
             logger.warn(err)
-            await redis.del(`CHATGPT:CONVERSATIONS:${e.sender.user_id}`)
-            await redis.del(`CHATGPT:WRONG_EMOTION:${e.sender.user_id}`)
+            await clearOverflowConversation()
             await this.reply('字数超限啦，将为您自动结束本次对话。')
             return null
           } else {
@@ -976,12 +990,11 @@ class Core {
           let messageContent = quotedMedias.length
             ? buildOpenAIContent(prompt || '请描述这张图片', quotedMedias)
             : prompt;
-          msg = await sendOpenAIWithContextFallback(messageContent, option)
+          msg = await sendOpenAI(messageContent, option)
         } catch (err) {
-          if (!opt.allowFallback && err.message?.indexOf('context_length_exceeded') > 0) {
+          if (!opt.allowFallback && err.message?.includes('context_length_exceeded')) {
             logger.warn(err)
-            await redis.del(`CHATGPT:CONVERSATIONS:${e.sender.user_id}`)
-            await redis.del(`CHATGPT:WRONG_EMOTION:${e.sender.user_id}`)
+            await clearOverflowConversation()
             await this.reply('字数超限啦，将为您自动结束本次对话。')
             return null
           } else {
@@ -1011,17 +1024,20 @@ async function executeResponsesToolCalls(core, e, toolCalls, funcMap, isAdmin, s
 
     logger.info(`[Chatgpt][Responses][工具调用][${name}]: ${JSON.stringify(args)}`)
     const toolArgsForForward = redactArgsForLog(name, args)
-    if (!args.groupId) args.groupId = e.group_id + '' || e.sender.user_id + ''
-    try {
-      parseInt(args.groupId)
-    } catch {
-      args.groupId = e.group_id + '' || e.sender.user_id + ''
-    }
-
     let functionResult = ''
     try {
-      if (funcMap[name.trim()]) {
-        functionResult = await funcMap[name.trim()].exec.bind(core)(mergeTrustedToolArgs(args, { isAdmin, sender }), e)
+      const entry = funcMap[name.trim()]
+      if (entry) {
+        let execArgs
+        if (entry.tool?.isMcpTool) {
+          execArgs = Object.assign({}, args)
+        } else {
+          if (!/^\d+$/.test(String(args.groupId ?? ''))) {
+            args.groupId = getDefaultToolGroupId(e)
+          }
+          execArgs = mergeTrustedToolArgs(args, { isAdmin, sender })
+        }
+        functionResult = await entry.exec.bind(core)(execArgs, e)
         logger.info(`[Chatgpt][Responses][工具返回][${name}]: ${JSON.stringify(functionResult)}`)
       } else {
         functionResult = `Function ${name} not found.`

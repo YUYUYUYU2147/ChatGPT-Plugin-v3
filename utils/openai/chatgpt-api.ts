@@ -4,7 +4,6 @@ import QuickLRU from 'quick-lru'
 // @ts-ignore
 import { v4 as uuidv4 } from 'uuid'
 
-import * as tokenizer from './tokenizer.js'
 import * as types from './types.js'
 import globalFetch from 'node-fetch'
 import { fetchSSE } from './fetch-sse.js'
@@ -13,10 +12,6 @@ import { fetchWithConnectionRetry } from '../network-retry.js'
 import { openai, Role } from './types.js'
 
 const CHATGPT_MODEL = 'gpt-4o-mini'
-
-const USER_LABEL_DEFAULT = 'User'
-const ASSISTANT_LABEL_DEFAULT = 'ChatGPT'
-const TOOL_LABEL_DEFAULT = 'Tool'
 
 function extractTextContent(content?: string | types.openai.ChatCompletionContentPart[] | null): string {
     if (!content) {
@@ -56,6 +51,57 @@ function extractReasoningText(source?: any, includeDetails = false): string {
         }).filter(Boolean).join('\n')
     }
     return ''
+}
+
+/**
+ * 预算守卫用的保守估算：中文与英文都按偏高的 token 数计。
+ * 实测 cl100k_base：中文 49 字 = 56 token（约 1.14 token/字）、英文 109 字符 = 22 token（约 4.95 字符/token）。
+ * 这里按中文 1.2 token/字、其余 4 字符/token 起算，两边都留余量。
+ * 刻意不复用 utils/tokenEstimate.js（那份按 1.2 字/token，用于分块与记忆炼制，偏乐观；这里是硬闸）。
+ * 不在 CJK 区间的文字（假名、韩文、emoji 等）仍可能低估，所以只用于本轮历史预算，
+ * 精确计费以上游返回的 usage 为准。
+ */
+function estimatePromptTokens(text?: string | null): number {
+    if (!text) return 0
+    const cjk = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length
+    return Math.ceil(cjk * 1.2 + (text.length - cjk) / 4)
+}
+
+/**
+ * 单条消息的保守 token 估算。
+ *
+ * content 里的图片/音频按上游折算后的固定额度计，绝不能按 base64 长度算：一张 230KB 图
+ * 的 base64 有 30 万字符，按字符估会虚高到 7.6 万 token，把识图轮的历史直接砍到 0。
+ * tool_calls / function_call / tool_call_id 在 content 之外，必须单独累加——一条工具调用
+ * 实测 81 token，漏算就会放行超预算请求，撞上上游 context_length_exceeded 后清空会话。
+ */
+function estimateMessageTokens(message: types.openai.ChatCompletionRequestMessage): number {
+    if (!message) return 0
+    let tokens = 4 // 每条消息的角色标签与分隔符开销
+    const content = (message as any).content
+    if (typeof content === 'string') {
+        tokens += estimatePromptTokens(content)
+    } else if (Array.isArray(content)) {
+        for (const part of content) {
+            if (typeof part === 'string') {
+                tokens += estimatePromptTokens(part)
+            } else if (part?.type === 'text' || part?.type === 'input_text') {
+                tokens += estimatePromptTokens(part.text ?? '')
+            } else if (part?.type === 'image_url' || part?.type === 'input_image') {
+                tokens += 1500 // 高清图约 765~1500，低清固定 85；取上限保证不低估
+            } else if (part?.type === 'input_audio') {
+                tokens += 1000
+            } else if (part) {
+                tokens += estimatePromptTokens(JSON.stringify(part))
+            }
+        }
+    } else if (content != null) {
+        tokens += estimatePromptTokens(JSON.stringify(content))
+    }
+    for (const field of ['function_call', 'tool_calls', 'tool_call_id', 'name'] as const) {
+        if ((message as any)[field] != null) tokens += estimatePromptTokens(JSON.stringify((message as any)[field]))
+    }
+    return tokens
 }
 
 function getStoredMessageRole(role?: string): Role | 'function' {
@@ -208,47 +254,6 @@ export class ChatGPTAPI {
         }
     }
 
-    protected async _getMessageTokenEstimate(message: types.openai.ChatCompletionRequestMessage) {
-        const contentString = extractTextContent(message.content)
-        let nonTextTokens = 0
-
-        if (Array.isArray(message.content)) {
-            for (const part of message.content) {
-                if (part.type === 'image_url') nonTextTokens += 85
-                if (part.type === 'input_audio') nonTextTokens += 100
-            }
-        }
-
-        let promptLine = ''
-        switch (message.role) {
-            case 'system':
-                promptLine = `Instructions:\n${contentString}`
-                break
-            case 'user':
-                promptLine = `${USER_LABEL_DEFAULT}:\n${contentString}`
-                break
-            case 'assistant':
-                promptLine = `${ASSISTANT_LABEL_DEFAULT}:\n${contentString}`
-                break
-            case 'tool':
-                promptLine = `${TOOL_LABEL_DEFAULT}:\n${contentString}`
-                break
-        }
-
-        let tokenCount = await this._getTokenCount(promptLine) + nonTextTokens
-        if (message.function_call) {
-            tokenCount += await this._getTokenCount(JSON.stringify(message.function_call))
-        }
-        if (message.tool_calls) {
-            tokenCount += await this._getTokenCount(JSON.stringify(message.tool_calls))
-        }
-        if (message.tool_call_id) {
-            tokenCount += await this._getTokenCount(message.tool_call_id)
-        }
-
-        return tokenCount
-    }
-
     protected _stripImages(content: any) {
         if (!content || typeof content === 'string') return content
         if (Array.isArray(content)) {
@@ -375,8 +380,11 @@ export class ChatGPTAPI {
         })
 
         if (trimInfo.trimmed) {
+            const trimHint = trimInfo.stopReason === 'block_count_reached'
+                ? '条数上限属正常截断；如需更长记忆可调大锅巴中的“对话历史记录条数”。'
+                : '若这类日志频繁出现，请检查锅巴中的“回复内容最大Token数(apiMaxToken)”与“模型总上下文Token数(maxModelTokens)”配置是否过紧。'
             logger.info(
-                `[chatgpt] history trimmed: current=${trimInfo.currentTurnMessages}, keptHistory=${trimInfo.keptHistoryMessages}, attemptedHistory=${trimInfo.attemptedHistoryMessages}, droppedHistory=${trimInfo.droppedHistoryMessages}, keptToolChains=${trimInfo.keptToolChainCount}, budget=${trimInfo.promptBudget}, finalTokens=${numTokens}, reason=${trimInfo.stopReason}。若这类日志频繁出现，请检查锅巴中的“回复内容最大Token数(apiMaxToken)”与“模型总上下文Token数(maxModelTokens)”配置是否过紧。`
+                `[chatgpt] history trimmed: current=${trimInfo.currentTurnMessages}, keptHistory=${trimInfo.keptHistoryMessages}, attemptedHistory=${trimInfo.attemptedHistoryMessages}, droppedHistory=${trimInfo.droppedHistoryMessages}, keptToolChains=${trimInfo.keptToolChainCount}, budget=${trimInfo.promptBudget}, blockLimit=${trimInfo.blockLimit}, reason=${trimInfo.stopReason}。${trimHint}`
             )
         }
 
@@ -660,10 +668,6 @@ export class ChatGPTAPI {
 
             logger.info(`[Chatgpt][API]${this._providerName ? `[${this._providerName}]` : ''} 输入Token(${apiPromptTokens})${maxTokens ? ` | 回复上限(${maxTokens})` : ''} | 回答Token(${answerTokens})${reasoningInfo} | 累计Token(${totalTokenCount})${cacheWriteInfo}${cacheReadInfo}`);
 
-            if (apiPromptTokens + maxTokens > this._maxModelTokens) {
-                logger.warn(`[ChatGPT][API] 当前 token 配置边界过紧：输入Token(${apiPromptTokens}) + 回复上限(${maxTokens}) > 总上下文(${this._maxModelTokens})。请检查锅巴中的“回复内容最大Token数(apiMaxToken)”与“模型总上下文Token数(maxModelTokens)”配置是否过紧；插件将依赖历史裁剪，若仍超限，可能触发群聊上下文压缩或重试。`);
-            }
-
             const cleanedCurrentMessages = currentMessages.map(m => ({
                 ...m,
                 originalContent: this._stripImages(m.originalContent)
@@ -746,31 +750,36 @@ export class ChatGPTAPI {
         let keptToolChainCount = 0
         let stopReason = 'complete'
 
-        let functionToken = 0
-        let numTokens = functionToken
+        // 不做逐字 BPE 编码：改用 estimatePromptTokens 粗估，成本比 js-tiktoken 低两个数量级，
+        // 且不阻塞事件循环。估算方向必须向上偏——估低了就会放行超预算的请求，
+        // 撞上上游 context_length_exceeded 后只能清空会话。
+        let numTokens = 0
 
         do {
-            let nextNumTokensEstimate = functionToken
+            const includesOnlyCurrentTurn = nextMessages.length === systemMessageOffset + currentRequestMessages.length
+            // 条数上限：历史条数超过 chatgptBlockCount 后停止继续读取父消息
+            const reachedBlockLimit = this._chatgptBlockCount > 0 && nextHistoryMessagesCount > this._chatgptBlockCount
+            let nextNumTokensEstimate = 0
             for (const message of nextMessages) {
-                nextNumTokensEstimate += await this._getMessageTokenEstimate(message)
+                nextNumTokensEstimate += estimateMessageTokens(message)
             }
 
-            const isValidPrompt = nextNumTokensEstimate <= promptBudget
-            const includesOnlyCurrentTurn = nextMessages.length === systemMessageOffset + currentRequestMessages.length
+            // 估算终究是估算：判断时留 20% 余量，边界上宁可早停，也不放行可能超预算的请求。
+            const overBudget = nextNumTokensEstimate * 1.2 > promptBudget
 
-            if (includesOnlyCurrentTurn || isValidPrompt) {
+            if (includesOnlyCurrentTurn || (!overBudget && !reachedBlockLimit)) {
                 messages = nextMessages
                 numTokens = nextNumTokensEstimate
                 keptHistoryMessagesCount = nextHistoryMessagesCount
                 keptToolChainCount = nextToolChainCount
             }
 
-            if (!isValidPrompt) {
+            if (overBudget) {
                 stopReason = 'budget'
                 break
             }
 
-            if (this._chatgptBlockCount > 0 && nextHistoryMessagesCount >= this._chatgptBlockCount) {
+            if (reachedBlockLimit) {
                 stopReason = 'block_count_reached';
                 break;
             }
@@ -854,6 +863,7 @@ export class ChatGPTAPI {
             trimInfo: {
                 currentTurnMessages,
                 promptBudget,
+                blockLimit: this._chatgptBlockCount,
                 attemptedHistoryMessages,
                 keptHistoryMessages: keptHistoryMessagesCount,
                 droppedHistoryMessages,
@@ -862,15 +872,6 @@ export class ChatGPTAPI {
                 stopReason
             }
         }
-    }
-
-    protected async _getTokenCount(text: string) {
-        if (!text) {
-            return 0
-        }
-
-        text = text.replace(/<\|endoftext\|>/g, '')
-        return tokenizer.encode(text).length
     }
 
     protected async _defaultGetMessageById(
