@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.05 (2026-12-05)
+
+### Features
+- 新增内置 Responses 生图（智能模式与 #画图 指令） (838dea2)
+
+### Bug Fixes
+- release 增加 push 兜底触发与当日去重 (a2cb97d)
+- release 定时避开整点并加兜底调度 (d64cbb3)
+
 ## v2026.12.04-3 (2026-12-04)
 
 ### Bug Fixes

@@ -1,6 +1,6 @@
 {
   "name": "chatgpt-plugin",
-  "version": "2026.12.04-3",
+  "version": "2026.12.05",
   "type": "module",
   "packageManager": "pnpm@10.15.0",
   "author": "ikechan8370,misaka20002,eggcheb",
