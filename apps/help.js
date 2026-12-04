@@ -59,6 +59,11 @@ export let helpData = [
         desc: '主人专用：从一名群成员的群聊记录蒸馏出 Agent Skill，先说明代价再确认'
       },
       {
+        icon: 'picture',
+        title: '#(ai)画图 <描述>',
+        desc: '内置 Responses 生图，例如：#画图 一只柴犬；需主人配置生图 API，默认仅主人可用'
+      },
+      {
         icon: 'list',
         title: '#gpt删除前n条对话',
         desc: '对话聊天记录的微调'

@@ -1834,8 +1834,78 @@ export function supportGuoba() {
               { label: "siliconflow-plugin（#g谷歌编辑图片）", value: "gemini-Image-gg" },
               { label: "siliconflow-plugin（#sgpt编辑图片）", value: "gpt-Image-2-ss" },
               { label: "siliconflow-plugin（#d魔搭编辑图片）", value: "sf-dd-paint" },
+              { label: "内置 Responses 生图（image_generation）", value: "native-imagegen" },
             ],
           },
+        },
+        {
+          label: '内置 Responses 生图设置',
+          component: 'Divider'
+        },
+        {
+          field: 'imageGenBaseUrl',
+          label: '生图 API 地址',
+          bottomHelpMessage: 'Responses API 地址，会自动拼接 /responses（已以 /responses 结尾则原样使用）。仅在「智能模式绘画」勾选「内置 Responses 生图」时使用。',
+          component: 'Input',
+          componentProps: { placeholder: 'https://api.openai.com/v1' }
+        },
+        {
+          field: 'imageGenApiKey',
+          label: '生图 API Key',
+          bottomHelpMessage: '内置 Responses 生图专用的 Key，不写入其它 provider 配置。',
+          component: 'InputPassword'
+        },
+        {
+          field: 'imageGenModel',
+          label: '生图模型',
+          bottomHelpMessage: 'Responses API 的模型名，例如 gpt-image-2。',
+          component: 'Input',
+          componentProps: { placeholder: 'gpt-image-2' }
+        },
+        {
+          field: 'imageGenSize',
+          label: '默认尺寸',
+          bottomHelpMessage: '未指定画幅时使用的尺寸，例如 1024x1024；指定横/竖/方图时按画幅覆盖。',
+          component: 'Input',
+          componentProps: { placeholder: '1024x1024' }
+        },
+        {
+          field: 'imageGenQuality',
+          label: '生图质量',
+          component: 'Select',
+          componentProps: {
+            options: [
+              { label: 'high', value: 'high' },
+              { label: 'medium', value: 'medium' },
+              { label: 'low', value: 'low' },
+              { label: 'auto', value: 'auto' }
+            ]
+          }
+        },
+        {
+          field: 'imageGenFormat',
+          label: '输出格式',
+          component: 'Select',
+          componentProps: {
+            options: [
+              { label: 'png', value: 'png' },
+              { label: 'jpeg', value: 'jpeg' },
+              { label: 'webp', value: 'webp' }
+            ]
+          }
+        },
+        {
+          field: 'imageGenTimeout',
+          label: '生图超时（毫秒）',
+          component: 'InputNumber',
+          componentProps: { min: 30000, step: 10000, defaultValue: 300000 }
+        },
+        {
+          field: 'imageGenMasterOnly',
+          label: '内置生图仅主人可用',
+          bottomHelpMessage: '开启后只有 Bot 主人能触发内置 Responses 生图，避免额度被群友滥用。',
+          component: 'Switch',
+          componentProps: { defaultValue: true }
         },
         {
           field: 'siliconflow-gemini-Image_help_field',

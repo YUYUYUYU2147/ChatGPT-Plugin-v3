@@ -4,6 +4,7 @@ import {
   extractCharacterName,
 } from '../../utils/paimonFuction.js'
 import { isGalleryEnabled, getGalleryTagsParameter, wrapReplyForGallery, pushToGallery } from './PromptGalleryRecorder.js'
+import { generateImage } from '../imageGen.js'
 
 export class APTool extends AbstractTool {
   name = 'draw'
@@ -26,7 +27,8 @@ export class APTool extends AbstractTool {
       { id: 'Jimeng-videoGeneration', desc: '- Jimeng-videoGeneration: Use Jimeng API to generate video.' },
       { id: 'gemini-Image-gg', desc: '- gemini-Image-gg: Use Gemini-image to draw or editing existing images.' },
       { id: 'gpt-Image-2-ss', desc: '- gpt-Image-2-ss: Use GPT-Image-2 to draw, edit existing images, or generate animated GIF pictures.' },
-      { id: 'sf-dd-paint', desc: '- sf-dd-paint: MUST use the ModelScope (魔搭) drawing or editing API when the user asks to draw or edit an image.' }
+      { id: 'sf-dd-paint', desc: '- sf-dd-paint: MUST use the ModelScope (魔搭) drawing or editing API when the user asks to draw or edit an image.' },
+      { id: 'native-imagegen', desc: '- native-imagegen: Use the built-in Responses API image_generation tool. No external drawing plugin is required. It generates a NEW image from a natural-language prompt; it cannot edit an existing image.' }
     ];
 
     toolConfigs.forEach(tool => {
@@ -53,7 +55,7 @@ export class APTool extends AbstractTool {
 
     let promptDescription = "**Prompt:**\n";
     const enabledNaiOrAp = enumValues.filter(val => ['nai-plugin-1', 'nai-plugin-4', 'paimonnai-plugin', 'ap-plugin', 'siliconflow-paint'].includes(val));
-    const enabledOther = enumValues.filter(val => ['Midjourney-paint', 'Niji-Journey', 'Jimeng-paint', 'Jimeng-videoGeneration', 'gemini-Image-gg', 'gpt-Image-2-ss', 'sf-dd-paint'].includes(val));
+    const enabledOther = enumValues.filter(val => ['Midjourney-paint', 'Niji-Journey', 'Jimeng-paint', 'Jimeng-videoGeneration', 'gemini-Image-gg', 'gpt-Image-2-ss', 'sf-dd-paint', 'native-imagegen'].includes(val));
 
     if (enabledNaiOrAp.length > 0) {
       const pluginsStr = enabledNaiOrAp.map(p => `\`${p}\``).join(', ');
@@ -161,6 +163,29 @@ export class APTool extends AbstractTool {
     }
 
     try {
+      // 内置 Responses image_generation 生图（不依赖外部绘画插件）
+      if (plugin === 'native-imagegen') {
+        if (Config.imageGenMasterOnly && !new_e.isMaster) {
+          return 'Error: 内置生图当前仅限主人使用；请改用其它绘画方式，或请主人在锅巴中关闭「内置生图仅主人可用」。'
+        }
+        try {
+          const file = await generateImage(prompt, {
+            baseUrl: Config.imageGenBaseUrl,
+            apiKey: Config.imageGenApiKey,
+            model: Config.imageGenModel,
+            size: Config.imageGenSize,
+            quality: Config.imageGenQuality,
+            format: Config.imageGenFormat,
+            timeout: Config.imageGenTimeout
+          }, { aspectRatio })
+          await new_e.reply(segment.image(file))
+          return finishDraw('draw success, picture has been sent.', true)
+        } catch (err) {
+          logger.error('[ChatGPT][DrawTool] 内置生图失败：', err.message)
+          return `Error: ${err.message}`
+        }
+      }
+
       // 使用nai插件
       if (plugin === 'nai-plugin-1' || plugin === 'paimonnai-plugin') {
         let nai;
