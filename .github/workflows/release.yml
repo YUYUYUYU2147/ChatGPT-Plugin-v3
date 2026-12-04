@@ -2,8 +2,10 @@ name: release
 
 on:
   schedule:
-    # 北京时间每天 00:00（UTC 16:00）；GitHub 定时任务可能延迟数分钟到数十分钟
-    - cron: '0 16 * * *'
+    # 北京时间每天 00:07（避开整点拥堵，GitHub 在 minute 0 容易延迟/丢弃调度）
+    - cron: '7 16 * * *'
+    # 兜底：北京时间 00:37，若上一条被丢弃则补跑；无新提交会自动跳过，不会重复发版
+    - cron: '37 16 * * *'
   workflow_dispatch:
 
 concurrency:
