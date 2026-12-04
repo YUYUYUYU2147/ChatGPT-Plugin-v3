@@ -92,6 +92,18 @@ function describeTag(pattern) {
   }
 }
 
+/** 返回当前 HEAD 可达、且名字匹配 pattern 的 tag 列表 */
+function tagsMatching(pattern) {
+  try {
+    return git(['tag', '--merged', 'HEAD', '--list', pattern])
+      .split('\n')
+      .map(line => line.trim())
+      .filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
 function tagExists(tag) {
   try {
     git(['rev-parse', '-q', '--verify', `refs/tags/${tag}`], { stdio: ['ignore', 'pipe', 'ignore'] })
@@ -106,6 +118,15 @@ function main() {
   const beijing = new Date(Date.now() + 8 * 60 * 60 * 1000)
   const date = beijing.toISOString().slice(0, 10)
   const baseVersion = date.replace(/-/g, '.')
+
+  // 一天只发一次：若今天已有发布 tag，跳过。
+  // push/schedule 都会触发本流程，这条守卫是防止重复发版的关键。
+  const todayTags = tagsMatching(`v${baseVersion}*`)
+  if (todayTags.length > 0) {
+    console.log(`北京时间 ${date} 已有发布 tag（${todayTags.join('、')}），跳过。`)
+    setOutput('skip', 'true')
+    return
+  }
 
   let tag = describeTag('v[0-9]*')
   if (!tag) tag = describeTag('release-baseline*')

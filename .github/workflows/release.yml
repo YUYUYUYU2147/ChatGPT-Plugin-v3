@@ -6,6 +6,9 @@ on:
     - cron: '7 16 * * *'
     # 兜底：北京时间 00:37，若上一条被丢弃则补跑；无新提交会自动跳过，不会重复发版
     - cron: '37 16 * * *'
+  # 任一次推送到 main（含本机每天 00:00 自动推）都兜底触发；今天已发过会跳过
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
